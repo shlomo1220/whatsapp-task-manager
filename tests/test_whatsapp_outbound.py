@@ -67,7 +67,7 @@ def test_send_text_raises_for_meta_error() -> None:
 
 
 def test_runtime_uses_in_memory_outbound_unless_live_is_enabled() -> None:
-    settings = Settings(allowed_whatsapp_number="972501234567")
+    settings = Settings(env="test", database_url=None, allowed_whatsapp_number="972501234567")
 
     runtime = build_whatsapp_runtime(settings)
 
@@ -76,6 +76,8 @@ def test_runtime_uses_in_memory_outbound_unless_live_is_enabled() -> None:
 
 def test_runtime_uses_meta_client_when_live_is_enabled() -> None:
     settings = Settings(
+        env="test",
+        database_url=None,
         allowed_whatsapp_number="972501234567",
         whatsapp_live_enabled=True,
         whatsapp_access_token=SecretStr("test-token"),

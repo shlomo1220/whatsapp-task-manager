@@ -9,7 +9,7 @@ from app.main import create_app
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(env="test")
+    return Settings(env="test", database_url=None)
 
 
 @pytest.fixture

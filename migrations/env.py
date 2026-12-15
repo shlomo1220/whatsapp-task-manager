@@ -4,13 +4,18 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from app.config import get_settings
+
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 database_url = os.environ.get("DATABASE_URL")
 if database_url is None:
-    raise RuntimeError("DATABASE_URL is required to run migrations")
+    configured_url = get_settings().database_url
+    if configured_url is None:
+        raise RuntimeError("DATABASE_URL is required to run migrations")
+    database_url = configured_url.get_secret_value()
 config.set_main_option("sqlalchemy.url", database_url)
 
 target_metadata = None

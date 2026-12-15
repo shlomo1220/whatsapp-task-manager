@@ -20,6 +20,7 @@ from app.whatsapp.runtime import build_whatsapp_runtime
 def webhook_settings() -> Settings:
     return Settings(
         env="test",
+        database_url=None,
         whatsapp_verify_token=SecretStr("verify-token"),
         whatsapp_app_secret=SecretStr("app-secret"),
         allowed_whatsapp_number="972501234567",
