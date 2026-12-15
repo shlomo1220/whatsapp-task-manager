@@ -1,0 +1,19 @@
+from contextlib import AbstractContextManager
+from datetime import date
+from typing import Protocol
+
+from app.tasks.models import Task
+
+
+class TaskRepository(Protocol):
+    def transaction(self) -> AbstractContextManager[None]: ...
+
+    def allocate_id(self) -> int: ...
+
+    def add(self, task: Task) -> Task: ...
+
+    def get(self, task_id: int) -> Task | None: ...
+
+    def save(self, task: Task) -> Task: ...
+
+    def list_due_on(self, local_date: date, timezone: str) -> list[Task]: ...
