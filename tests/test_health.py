@@ -1,6 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from app.config import Settings
 
@@ -25,4 +25,14 @@ def test_health_preserves_valid_correlation_id(client: TestClient) -> None:
 
 def test_production_requires_external_secrets() -> None:
     with pytest.raises(ValidationError, match="Missing production settings"):
-        Settings(env="production")
+        Settings(env="production", database_url=None)
+
+
+def test_production_can_run_without_whatsapp() -> None:
+    settings = Settings(
+        env="production",
+        database_url=SecretStr("postgresql://user:secret@localhost/database"),
+    )
+
+    assert settings.whatsapp_live_enabled is False
+    assert settings.allowed_whatsapp_number is None

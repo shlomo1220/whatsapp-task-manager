@@ -75,24 +75,22 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_webhook_settings(self) -> "Settings":
+        webhook_fields = (
+            "whatsapp_verify_token",
+            "whatsapp_app_secret",
+            "allowed_whatsapp_number",
+        )
+        configured = [name for name in webhook_fields if getattr(self, name) is not None]
+        if configured and len(configured) != len(webhook_fields):
+            missing = [name for name in webhook_fields if getattr(self, name) is None]
+            raise ValueError(f"Incomplete webhook settings: {', '.join(missing)}")
+        return self
+
+    @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        if self.env == "production":
-            missing = [
-                name
-                for name in (
-                    "database_url",
-                    "whatsapp_verify_token",
-                    "whatsapp_app_secret",
-                    "whatsapp_access_token",
-                    "whatsapp_phone_number_id",
-                    "allowed_whatsapp_number",
-                )
-                if getattr(self, name) is None
-            ]
-            if missing:
-                raise ValueError(f"Missing production settings: {', '.join(missing)}")
-            if not self.whatsapp_live_enabled:
-                raise ValueError("WHATSAPP_LIVE_ENABLED must be true in production")
+        if self.env == "production" and self.database_url is None:
+            raise ValueError("Missing production settings: database_url")
         return self
 
     @field_validator("timezone")
