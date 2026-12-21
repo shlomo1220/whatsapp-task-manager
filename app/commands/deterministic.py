@@ -43,15 +43,13 @@ class DeterministicCommandHandler:
         self._timezone = timezone
         ZoneInfo(timezone)
 
-    def handle(self, text: str, source_message_id: str | None = None) -> CommandResult | None:
+    def handle(self, text: str) -> CommandResult | None:
         command = parse_deterministic(text)
         if command is None:
             return None
 
         if isinstance(command, CreateTaskCommand):
-            task = self._task_service.create(
-                TaskDraft(title=command.title, source_message_id=source_message_id)
-            )
+            task = self._task_service.create(TaskDraft(title=command.title))
             return CommandResult(text=f"נוספה משימה {task.id}: {task.title}", mutated=True)
 
         if isinstance(command, CompleteTaskCommand):

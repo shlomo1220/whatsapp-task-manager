@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TaskStatus(StrEnum):
@@ -18,7 +18,7 @@ class TaskPriority(StrEnum):
 
 _ALLOWED_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     TaskStatus.TODO: frozenset({TaskStatus.IN_PROGRESS, TaskStatus.DONE}),
-    TaskStatus.IN_PROGRESS: frozenset({TaskStatus.DONE}),
+    TaskStatus.IN_PROGRESS: frozenset({TaskStatus.TODO, TaskStatus.DONE}),
     TaskStatus.DONE: frozenset({TaskStatus.TODO, TaskStatus.IN_PROGRESS}),
 }
 
@@ -31,7 +31,32 @@ class TaskDraft(BaseModel):
     priority: TaskPriority = TaskPriority.NORMAL
     due_at: datetime | None = None
     timezone: str = "Asia/Jerusalem"
-    source_message_id: str | None = Field(default=None, max_length=255)
+
+    @field_validator("due_at")
+    @classmethod
+    def require_aware_due_at(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise ValueError("due_at must include a timezone")
+        return value.astimezone(UTC) if value is not None else None
+
+
+class TaskPatch(BaseModel):
+    model_config = ConfigDict(frozen=True, str_strip_whitespace=True, extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    notes: str | None = Field(default=None, max_length=4000)
+    priority: TaskPriority | None = None
+    due_at: datetime | None = None
+    status: TaskStatus | None = None
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> "TaskPatch":
+        if not self.model_fields_set:
+            raise ValueError("At least one task field must be provided")
+        for field in ("title", "notes", "priority", "status"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
     @field_validator("due_at")
     @classmethod
@@ -50,7 +75,6 @@ class Task(BaseModel):
     priority: TaskPriority
     due_at: datetime | None
     timezone: str
-    source_message_id: str | None = None
     status: TaskStatus = TaskStatus.TODO
     created_at: datetime
     updated_at: datetime

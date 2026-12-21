@@ -1,13 +1,13 @@
 [project]
-name = "whatsapp-ai-task-manager"
+name = "personal-task-manager"
 version = "0.1.0"
-description = "Hebrew-first personal task manager controlled through WhatsApp."
+description = "Local-first Hebrew personal task manager with a web chat."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.14,<2",
   "fastapi>=0.115,<1",
-  "httpx>=0.28,<1",
+  "openai>=3.71.0",
   "psycopg[binary]>=3.2,<4",
   "pydantic-settings>=2.7,<3",
   "tzdata>=2025.1,<2027",
@@ -17,6 +17,7 @@ dependencies = [
 [dependency-groups]
 dev = [
   "mypy>=1.14,<2",
+  "httpx>=0.28,<1",
   "pip-audit>=2.7,<3",
   "pytest>=9.0.3,<10",
   "pytest-cov>=6,<7",

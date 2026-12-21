@@ -1,4 +1,4 @@
-name: Phase 1 CI
+name: Quality checks
 
 on:
   push:
@@ -35,29 +35,50 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: uv sync --locked --dev
 
       - name: Apply database migrations
         run: uv run alembic upgrade head
 
-      - name: Run tests
+      - name: Run Python tests
         run: uv run pytest
 
-      - name: Run lint
+      - name: Run Python lint
         run: uv run ruff check .
 
-      - name: Check formatting
+      - name: Check Python formatting
         run: uv run ruff format --check .
 
-      - name: Run type checks
+      - name: Run Python type checks
         run: uv run mypy app tests
 
-      - name: Audit dependencies
+      - name: Audit Python dependencies
         run: uv run pip-audit
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Lint frontend
+        working-directory: web
+        run: npm run lint
+
+      - name: Check frontend types
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
 
   secrets:
     runs-on: ubuntu-latest

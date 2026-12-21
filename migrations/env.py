@@ -14,7 +14,7 @@ database_url = os.environ.get("DATABASE_URL")
 if database_url is None:
     configured_url = get_settings().database_url
     if configured_url is None:
-        raise RuntimeError("DATABASE_URL is required to run migrations")
+        raise RuntimeError("Set APP_DATABASE_URL or DATABASE_URL to run migrations")
     database_url = configured_url.get_secret_value()
 config.set_main_option("sqlalchemy.url", database_url)
 

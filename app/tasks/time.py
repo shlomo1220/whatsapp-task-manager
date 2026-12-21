@@ -9,8 +9,11 @@ def local_datetime_to_utc(local_value: datetime, timezone: str) -> datetime:
     zone = ZoneInfo(timezone)
     candidates: set[datetime] = set()
     for fold in (0, 1):
-        candidate = local_value.replace(tzinfo=zone, fold=fold).astimezone(UTC)
-        round_trip = candidate.astimezone(zone).replace(tzinfo=None)
+        try:
+            candidate = local_value.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+            round_trip = candidate.astimezone(zone).replace(tzinfo=None)
+        except OverflowError as error:
+            raise ValueError("Local time is outside the supported range") from error
         if round_trip == local_value:
             candidates.add(candidate)
 

@@ -11,7 +11,7 @@ def test_health_requires_no_external_services(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json() == {
         "status": "ok",
-        "service": "whatsapp-ai-task-manager",
+        "service": "personal-task-manager",
         "environment": "test",
     }
     assert response.headers["X-Correlation-ID"]
@@ -23,16 +23,21 @@ def test_health_preserves_valid_correlation_id(client: TestClient) -> None:
     assert response.headers["X-Correlation-ID"] == "phase-1-test"
 
 
-def test_production_requires_external_secrets() -> None:
-    with pytest.raises(ValidationError, match="Missing production settings"):
-        Settings(env="production", database_url=None)
+def test_production_is_rejected_until_chat_authentication_exists() -> None:
+    with pytest.raises(ValidationError, match="Public deployment is disabled"):
+        Settings(
+            env="production",
+            storage_backend="postgres",
+            database_url=SecretStr("postgresql://user:secret@localhost/database"),
+        )
 
 
-def test_production_can_run_without_whatsapp() -> None:
-    settings = Settings(
-        env="production",
-        database_url=SecretStr("postgresql://user:secret@localhost/database"),
-    )
+def test_postgres_storage_requires_database_url() -> None:
+    with pytest.raises(ValidationError, match="DATABASE_URL is required"):
+        Settings(storage_backend="postgres", database_url=None)
 
-    assert settings.whatsapp_live_enabled is False
-    assert settings.allowed_whatsapp_number is None
+
+def test_live_ai_requires_key_only_when_both_gates_are_enabled() -> None:
+    assert Settings(ai_enabled=True, ai_allow_live_requests=False, openai_api_key=None)
+    with pytest.raises(ValidationError, match="OPENAI_API_KEY is required"):
+        Settings(ai_enabled=True, ai_allow_live_requests=True, openai_api_key=None)

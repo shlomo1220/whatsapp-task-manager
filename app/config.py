@@ -11,86 +11,33 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         env_prefix="APP_",
-        extra="forbid",
+        extra="ignore",
         populate_by_name=True,
     )
 
     env: Literal["development", "test", "production"] = "development"
-    service_name: str = "whatsapp-ai-task-manager"
+    service_name: str = "personal-task-manager"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     ai_enabled: bool = Field(default=False, validation_alias="AI_ENABLED")
+    ai_allow_live_requests: bool = Field(default=False, validation_alias="AI_ALLOW_LIVE_REQUESTS")
+    openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
     timezone: str = "Asia/Jerusalem"
-    database_url: SecretStr | None = Field(default=None, validation_alias="DATABASE_URL")
-    whatsapp_verify_token: SecretStr | None = Field(
-        default=None, validation_alias="WHATSAPP_VERIFY_TOKEN"
+    storage_backend: Literal["memory", "postgres"] = Field(
+        default="memory", validation_alias="APP_STORAGE_BACKEND"
     )
-    whatsapp_app_secret: SecretStr | None = Field(
-        default=None, validation_alias="WHATSAPP_APP_SECRET"
-    )
-    whatsapp_live_enabled: bool = Field(default=False, validation_alias="WHATSAPP_LIVE_ENABLED")
-    whatsapp_access_token: SecretStr | None = Field(
-        default=None, validation_alias="WHATSAPP_ACCESS_TOKEN"
-    )
-    whatsapp_phone_number_id: str | None = Field(
-        default=None, validation_alias="WHATSAPP_PHONE_NUMBER_ID"
-    )
-    whatsapp_graph_api_version: str | None = Field(
-        default=None, validation_alias="WHATSAPP_GRAPH_API_VERSION"
-    )
-    whatsapp_outbound_timeout_seconds: float = Field(
-        default=10.0, ge=1.0, le=30.0, validation_alias="WHATSAPP_OUTBOUND_TIMEOUT_SECONDS"
-    )
-    allowed_whatsapp_number: str | None = Field(
-        default=None, validation_alias="ALLOWED_WHATSAPP_NUMBER"
-    )
-    webhook_max_bytes: int = Field(default=64 * 1024, ge=1024, le=1024 * 1024)
-    webhook_rate_limit_per_minute: int = Field(default=60, ge=1, le=1000)
-
-    @field_validator("allowed_whatsapp_number")
-    @classmethod
-    def validate_allowed_whatsapp_number(cls, value: str | None) -> str | None:
-        if value is not None and (not value.isdigit() or len(value) < 8 or len(value) > 15):
-            raise ValueError("ALLOWED_WHATSAPP_NUMBER must contain 8-15 digits")
-        return value
+    database_url: SecretStr | None = Field(default=None, validation_alias="APP_DATABASE_URL")
 
     @model_validator(mode="after")
-    def validate_whatsapp_live_settings(self) -> "Settings":
-        if self.whatsapp_live_enabled:
-            missing = [
-                name
-                for name in (
-                    "whatsapp_access_token",
-                    "whatsapp_phone_number_id",
-                    "whatsapp_graph_api_version",
-                )
-                if getattr(self, name) is None
-            ]
-            if missing:
-                raise ValueError(f"Missing live WhatsApp settings: {', '.join(missing)}")
-            if (
-                self.whatsapp_graph_api_version is not None
-                and not self.whatsapp_graph_api_version.startswith("v")
-            ):
-                raise ValueError("WHATSAPP_GRAPH_API_VERSION must start with 'v'")
-        return self
-
-    @model_validator(mode="after")
-    def validate_webhook_settings(self) -> "Settings":
-        webhook_fields = (
-            "whatsapp_verify_token",
-            "whatsapp_app_secret",
-            "allowed_whatsapp_number",
-        )
-        configured = [name for name in webhook_fields if getattr(self, name) is not None]
-        if configured and len(configured) != len(webhook_fields):
-            missing = [name for name in webhook_fields if getattr(self, name) is None]
-            raise ValueError(f"Incomplete webhook settings: {', '.join(missing)}")
-        return self
-
-    @model_validator(mode="after")
-    def validate_production_secrets(self) -> "Settings":
-        if self.env == "production" and self.database_url is None:
-            raise ValueError("Missing production settings: database_url")
+    def validate_storage_settings(self) -> "Settings":
+        if self.storage_backend == "postgres" and self.database_url is None:
+            raise ValueError("APP_DATABASE_URL is required when APP_STORAGE_BACKEND=postgres")
+        if self.ai_enabled and self.ai_allow_live_requests:
+            if self.openai_api_key is None or not self.openai_api_key.get_secret_value().strip():
+                raise ValueError("OPENAI_API_KEY is required when live AI is enabled")
+        if self.env == "production":
+            raise ValueError(
+                "Public deployment is disabled until chat authentication is implemented"
+            )
         return self
 
     @field_validator("timezone")

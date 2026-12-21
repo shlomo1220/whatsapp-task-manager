@@ -1,1 +1,1 @@
-"""WhatsApp AI task manager application package."""
+"""Personal task manager application package."""

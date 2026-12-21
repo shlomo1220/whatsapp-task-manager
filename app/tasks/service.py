@@ -2,9 +2,13 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 
 from app.persistence.protocols import TaskRepository
-from app.tasks.models import Task, TaskDraft, TaskStatus
+from app.tasks.models import Task, TaskDraft, TaskPatch, TaskStatus
 
 Clock = Callable[[], datetime]
+
+
+class TaskConflictError(Exception):
+    pass
 
 
 def _utc_now(clock: Clock) -> datetime:
@@ -29,7 +33,6 @@ class TaskService:
                 priority=draft.priority,
                 due_at=draft.due_at,
                 timezone=draft.timezone,
-                source_message_id=draft.source_message_id,
                 created_at=now,
                 updated_at=now,
             )
@@ -37,6 +40,94 @@ class TaskService:
 
     def list_due_on(self, local_date: date, timezone: str) -> list[Task]:
         return self._repository.list_due_on(local_date, timezone)
+
+    def list_tasks(
+        self,
+        search: str | None,
+        status: TaskStatus | None,
+        limit: int,
+        offset: int,
+        *,
+        deleted: bool = False,
+    ) -> tuple[list[Task], int]:
+        return self._repository.list_tasks(search, status, limit, offset, deleted=deleted)
+
+    def get(self, task_id: int) -> Task | None:
+        task = self._repository.get(task_id)
+        if task is None or task.deleted_at is not None:
+            return None
+        return task
+
+    def get_deleted(self, task_id: int) -> Task | None:
+        task = self._repository.get(task_id)
+        if task is None or task.deleted_at is None:
+            return None
+        return task
+
+    def set_deleted(
+        self, task_id: int, *, deleted: bool, expected_version: int | None = None
+    ) -> Task:
+        with self._repository.transaction():
+            current = self._repository.get(task_id)
+            if current is None or (current.deleted_at is not None) == deleted:
+                raise LookupError(f"Task {task_id} was not found in the expected state")
+            if expected_version is not None and current.version != expected_version:
+                raise TaskConflictError("The task changed after the proposal was prepared")
+            now = _utc_now(self._clock)
+            updated = current.model_copy(
+                update={
+                    "deleted_at": now if deleted else None,
+                    "purge_after_at": None,
+                    "updated_at": now,
+                    "version": current.version + 1,
+                }
+            )
+            try:
+                return self._repository.save(updated)
+            except ValueError as error:
+                raise TaskConflictError("The task changed before the update was saved") from error
+
+    def update(
+        self, task_id: int, patch: TaskPatch, *, expected_version: int | None = None
+    ) -> Task:
+        changes = patch.model_dump(exclude_unset=True)
+        with self._repository.transaction():
+            current = self._repository.get(task_id)
+            if current is None or current.deleted_at is not None:
+                raise LookupError(f"Task {task_id} was not found")
+            if expected_version is not None and current.version != expected_version:
+                raise TaskConflictError("The task changed after the proposal was prepared")
+
+            now = _utc_now(self._clock)
+            status = changes.pop("status", current.status)
+            candidate = current
+            if status is not current.status:
+                try:
+                    candidate = current.transition_to(status, now)
+                except ValueError as error:
+                    raise TaskConflictError(
+                        "The task cannot make that status transition"
+                    ) from error
+
+            changes = {
+                field: value
+                for field, value in changes.items()
+                if getattr(candidate, field) != value
+            }
+            if candidate is current and not changes:
+                return current
+
+            updated = candidate.model_copy(
+                update={
+                    **changes,
+                    "updated_at": now,
+                    "version": current.version + 1,
+                }
+            )
+            try:
+                return self._repository.save(updated)
+            except ValueError as error:
+                raise TaskConflictError("The task changed before the update was saved") from error
 
     def complete(self, task_id: int) -> Task:
         with self._repository.transaction():

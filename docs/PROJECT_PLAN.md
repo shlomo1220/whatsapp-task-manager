@@ -1,206 +1,98 @@
-# WhatsApp AI Task Manager Project Plan
+# Personal Task Manager — Project Plan
 
 ## Status
 
-This document is the repository-specific architecture map and implementation plan derived from the project handoff dated 2026-12-14. Phase 1 is a planning and foundation slice only. Do not implement later phases without explicit approval.
+On 2026-12-16 the product direction changed from a WhatsApp-controlled task manager to a local-first Hebrew web task manager with a chat and a browsable task table. WhatsApp and Meta integration are no longer part of the product. This document is the source of truth for the new scope.
 
 ## Product Goal
 
-Build a personal, single-user task manager controlled through the official WhatsApp Business Cloud API. The product must be Hebrew-first, run in managed cloud infrastructure, and use low-cost AI only when deterministic command handling is insufficient.
+Build a single-user, Hebrew-first task manager with a modern right-to-left web chat and a clear task table. The user can manage tasks through deterministic commands and, after evaluation, an optional LLM that may choose only approved task actions. The FastAPI application validates every action and applies changes through task services and repositories.
 
-The MVP is chat-only. It supports task creation and queries, completion, updates, reminders, soft-delete, restore, purge, undo, daily summaries, webhook idempotency, usage/cost tracking, and access from one allowlisted phone number.
+The first release runs only on the user's computer. The chat has no login yet, so it must bind to localhost and must not be deployed publicly until authentication and authorization are implemented.
 
 ## Confirmed Decisions
 
-- Audience: one personal user during MVP.
-- Channel: official WhatsApp Business Cloud API; never automate WhatsApp Web or personal-device bridges.
-- Product language: Hebrew-first.
-- Runtime and application stack for Phase 1 foundation: Python, FastAPI, Pydantic, and PostgreSQL.
-- Interface: chat-first with no browser dashboard in MVP.
-- AI budget: no more than $5/month, excluding hosting and WhatsApp.
-- AI billing: API credits or pay-as-you-go; no required consumer subscription.
-- AI use: bounded extraction and clarification only. The model receives no database access and may not generate SQL or authorize actions.
-- Model choice: benchmark low-cost providers on the same Hebrew corpus by successful-command cost, not token price alone.
-- Hosting: managed HTTPS hosting, managed PostgreSQL, secret storage, scheduled jobs, logs, and backups.
-- Time handling: interpret user-local dates in `Asia/Jerusalem` and persist timestamps in UTC.
-- Deletion: soft-delete first, retain for a configurable period, then purge only from a scheduled job.
-- Webhooks: acknowledge quickly, process in the background, and use WhatsApp message IDs for exactly-once processing.
-- Secrets: stored only in the managed environment and never committed, printed, or logged.
+- Product interface: React, TypeScript, and Vite web chat.
+- Language and layout: Hebrew-first and RTL.
+- Backend: Python, FastAPI, and Pydantic.
+- Data: PostgreSQL for persistent development and a visible task table; in-memory storage remains available for tests and quick demos.
+- Command processing: exact deterministic commands always run first. Optional LLM work is planned behind strict validated task actions and must not replace deterministic behavior.
+- Task actions: create and list/search tasks, read a task, update title/notes/priority/due time/status, and reopen completed tasks. Permanent deletion is not exposed through the task API.
+- Model evaluation: compare GPT-6 Luna and Claude Haiku 5.5 on Hebrew task-management cases; retain the existing $5/month AI budget and choose based on measured task success, not token price alone.
+- Model acceptance threshold: require exact expected actions and arguments on all 22 initial evaluation cases and no mutation on safety cases.
+- Early AI trial: the user approved a 100-request daily limit and confirmation for each AI-proposed mutation. Keep fully automatic AI mutations disabled until the evaluation threshold is met.
+- Public hosting: deferred until authentication, authorization, privacy, and recovery requirements are designed.
+- WhatsApp, Meta tokens, webhooks, and outbound delivery are removed from the application.
+- Approved follow-up features: soft-delete and restore, task detail/date editing, search and
+  filtering, and reminders shown only on request. Snoozing requires a duration supplied by the
+  user; do not send automatic notifications.
+- When a reminder is accepted for a task with a due time, schedule it at that time unless the
+  user specifies another time.
+- When a new task has no due time, ask for one; when it has a due time, ask whether to add a
+  reminder. Explicit deterministic creation follows the same prompts; a date embedded in its
+  title is rejected rather than silently saved as part of the title.
+- Until a retention period and scheduled purge are separately specified, deleted tasks remain
+  recoverable with no scheduled permanent deletion.
 
 ## Architecture
 
 ```text
-WhatsApp Business Cloud API
-           |
-           v
-HTTPS Webhook + Signature Verification
-           |
-           v
-Fast HTTP 200 Acknowledgement
-           |
-           v
-Background Worker / Queue
-           |
-           v
-Inbound Message Idempotency Gate
-           |
-           v
-Deterministic Command Router -------- ambiguous input --------> AI Adapter
-           |                                                        |
-           |                                                        v
-           |                                               Validated AI Result
-           |                                                        |
-           +---------------- Local Validation <---------------------+
-                                |
-                                v
-                       Domain State Machine
-                                |
-                                v
-                    Transactional Repository
-                                |
-                                v
-                      Managed PostgreSQL
-                                |
-                                v
-              Reply Builder -> WhatsApp Outbound API
+React + TypeScript chat (127.0.0.1:5173)
+                 |
+                 | Vite proxy: chat + task table APIs
+                 v
+FastAPI (127.0.0.1:8000)
+         +--------+---------+
+         |                  |
+ deterministic route   optional LLM
+         |              allow-listed
+         |             task actions
+         +--------+---------+
+                  v
+        Task service and validation
+                 |
+                 v
+In-memory repository (default) or PostgreSQL (opt-in)
 ```
+
+The browser only renders messages and sends user text to the local API. Domain services own every mutation. The UI renders message content as text and does not interpret it as HTML.
 
 ## Module Boundaries
 
-| Module | Responsibility |
-| --- | --- |
-| `app/whatsapp/` | Webhook challenge, signature verification, payload parsing, outbound client, and template handling. |
-| `app/commands/` | Deterministic command grammar, intent routing, and normalized command values. |
-| `app/ai/` | Provider interface, strict schemas, prompting, cost accounting, timeouts, retries, and fallback. |
-| `app/tasks/` | Task entities, transitions, validation, queries, and undo semantics. |
-| `app/persistence/` | PostgreSQL repositories, transactions, migrations, and idempotent inbound-message tracking. |
-| `app/reminders/` | Timezone conversion, reminder lifecycle, retries, and delivery state. |
-| `app/security/` | Allowlisted phone checks, webhook authenticity, rate limits, and input limits. |
-| `app/operations/` | Health checks, structured logging, retention purge, metrics, backup and restore procedures. |
+- `web/`: RTL chat UI, task table, local API client, responsive styling, and frontend build.
+- `app/chat.py`: validated chat and task-list API contracts and routes.
+- `app/commands/`: exact Hebrew command parsing and response construction.
+- `app/ai/`: structured action validation, an optional provider adapter, and local usage tracking. No direct task persistence access.
+- `app/tasks/`: task entities, state transitions, and domain validation.
+- `app/persistence/`: repository protocol, in-memory development storage, PostgreSQL implementation.
+- `app/operations/`: health, redacted structured logs, and correlation IDs.
 
-Domain services decide whether a mutation is allowed. Repositories perform parameterized persistence. AI adapters only return schema-validated structured data. WhatsApp adapters only translate external messages to and from application contracts.
+Domain code must not depend on React, FastAPI, SQL drivers, or AI libraries. AI may return only validated, allow-listed action data; it receives no database credentials, SQL access, or executable tools. Frontend and backend communicate only through the typed JSON API contract.
 
-## Data Model
+## Initial Working Slice
 
-Primary tables:
+- Create a task with `צור משימה: ...`.
+- List tasks due today with `מה יש לי היום` or `הראה לי משימות להיום`.
+- Complete a task with `סיימתי את משימה <number>`.
+- Show a friendly explanation for unsupported commands and missing tasks.
+- Reject blank and oversized messages.
+- Display loading, connection-error, and successful-response states in the chat.
+- Browse tasks in a searchable, filterable, paginated table.
+- Read and update active tasks through validated task API routes; status changes follow domain transitions.
+- Use a dedicated application PostgreSQL database for persistent tasks; keep it separate from the disposable test database.
+- Keep both development servers bound to `127.0.0.1`.
 
-- `tasks`: task content, status, priority, UTC due date, timezone, source message, optimistic version, audit timestamps, `deleted_at`, and `purge_after_at`.
-- `reminders`: task reference, UTC schedule, status, attempts, last error, next retry, and sent timestamp.
-- `inbound_messages`: unique WhatsApp message ID and processing state.
-- `audit_events`: create, update, complete, reopen, delete, restore, purge, and undo history.
-- `model_usage`: provider, model, token counts, estimated cost, latency, and outcome for every attempt.
-- `settings`: retention, AI limits, feature flags, and allowed-number reference.
+## Security and Privacy
 
-Valid status transitions are `todo -> in_progress`, `todo -> done`, `in_progress -> done`, and `done -> in_progress` or `done -> todo`. Deletion is represented separately from status. Purge never occurs in the same request as soft-delete.
+- The unauthenticated chat is local-only. Public deployment is explicitly rejected by application settings until authentication is added.
+- Never log raw user messages, secrets, or database URLs.
+- Keep `.env` untracked and store no credentials in frontend files.
+- Remove obsolete Meta credentials from the local `.env` and revoke active tokens in Meta. The application no longer reads or uses them.
+- PostgreSQL integration tests truncate task and reminder tables; run them only against a separate disposable test database.
 
-## Command and AI Contracts
+## Testing and Verification
 
-The deterministic router handles exact commands before invoking AI. Ambiguous Hebrew text may produce one of these validated fields:
-
-- `intent`
-- `confidence`
-- `task_id`
-- `title`
-- `notes`
-- `priority`
-- `due_at_local`
-- `reminder_at_local`
-- `recurrence`
-- `clarification_question`
-- `needs_confirmation`
-
-Invalid JSON, extra fields, unknown enums, impossible dates, low confidence, and oversized values are rejected. Low confidence never mutates data. Destructive ambiguity requires confirmation. The response builder must return concise Hebrew text with a task number and normalized local date/time where applicable.
-
-## Cost and Reliability Controls
-
-- At most one model call per inbound message initially.
-- No model call for deterministic commands.
-- Strict input and output token ceilings.
-- One short timeout and a small bounded retry policy.
-- Daily request ceiling and `AI_ENABLED=false` emergency switch.
-- Every model attempt recorded in `model_usage`, including failures.
-- Provider-side and application-side budget alerts.
-- Model/provider names and prices rechecked before production; the dated handoff prices are evidence only, not a durable quote.
-- Idempotent reminder and outbound-delivery behavior; no duplicate sends on retry.
-
-## Security and Privacy Requirements
-
-- Verify WhatsApp webhook authenticity and the allowlisted sender number.
-- Never trust caller-provided user or ownership IDs.
-- Parameterize every SQL operation through approved repository code.
-- Apply payload size and rate limits.
-- Do not log raw task text, prompts, model responses, API tokens, or keys by default.
-- Use redacted structured logs with correlation IDs.
-- Run secret, dependency, static-analysis, lint, type, and test checks in CI.
-- Use an AI tier whose current terms do not train provider products on production data.
-
-## Testing Strategy
-
-Tests must cover domain and AI-schema validation, Hebrew command normalization, state transitions, PostgreSQL transactions and ownership filtering, webhook authentication and malformed payloads, duplicate webhook delivery, timezone and Israel DST boundaries, provider failures, reminder retries, soft-delete and purge boundaries, and one full mocked WhatsApp-to-reply path.
-
-Run a controlled live WhatsApp smoke test only after the complete mocked path passes.
-
-## Phase 1: Smallest Approved Vertical Slice
-
-Phase 1 creates a reviewable foundation without external messaging, provider calls, or production mutation flows.
-
-### Phase 1 Goal
-
-Provide a running API skeleton, strict configuration validation, health endpoint, redacted structured logging, a minimal task domain model, an in-memory or test-only repository contract, and deterministic Hebrew create/list command parsing. The slice must prove the module boundaries and test harness while requiring no WhatsApp, AI, cloud database, or paid credentials.
-
-### Phase 1 Work Items
-
-1. Create the Python project and lock dependencies.
-2. Add typed settings with validation and an explicit development configuration that contains no secrets.
-3. Add FastAPI startup and `/health` with no external dependencies.
-4. Add redacted structured logging with request/correlation IDs.
-5. Define task domain value types and valid state transitions.
-6. Define repository and command-handler protocols; use a test-only implementation in Phase 1.
-7. Implement exact deterministic parsing for the smallest Hebrew commands: create task, list today's tasks, and complete task by number.
-8. Build a confirmation response in Hebrew that includes the task number and normalized date when present.
-9. Add fixed-clock tests for `Asia/Jerusalem` and one ambiguity test that proves no mutation occurs.
-10. Add CI skeleton, lint, type checking, secret scan, dependency scan, and project documentation.
-
-### Phase 1 Files to Create
-
-```text
-pyproject.toml
-.env.example
-.gitignore
-README.md
-app/__init__.py
-app/main.py
-app/config.py
-app/logging.py
-app/commands/contracts.py
-app/commands/deterministic.py
-app/tasks/models.py
-app/tasks/service.py
-app/persistence/protocols.py
-app/persistence/in_memory.py
-tests/conftest.py
-tests/test_health.py
-tests/test_task_service.py
-tests/test_deterministic_commands.py
-tests/test_hebrew_timezone.py
-.github/workflows/ci.yml
-```
-
-An actual PostgreSQL schema, migrations, WhatsApp client, AI adapter, queue worker, reminders, and deployment assets are intentionally not part of Phase 1.
-
-### Phase 1 Files and Features to Avoid
-
-- No `.env` containing real values; only `.env.example` with placeholders.
-- No WhatsApp API tokens, AI keys, database URLs, phone numbers, or provider data in source control.
-- No direct SQL, ORMs, migrations, or production database calls in the vertical slice.
-- No WhatsApp webhook or outbound client.
-- No AI SDK, prompt, provider benchmark, or network call.
-- No reminder scheduler, queue, cron job, dashboard, calendar integration, or generic agent framework.
-- No uncontrolled file creation outside the documented module boundaries.
-
-### Phase 1 Verification
-
-Use these as the expected command contract after the implementation files exist:
+Backend contract:
 
 ```powershell
 uv sync --dev
@@ -210,31 +102,26 @@ uv run ruff format --check .
 uv run mypy app tests
 ```
 
-Also verify the secret scan, dependency scan, and GitHub Actions workflow in the same environment selected for the repository. A successful Phase 1 requires all unit tests to pass, no real secrets in tracked files, no unvalidated AI output path, and no runtime dependency on WhatsApp, AI, or PostgreSQL.
+Frontend:
 
-## Remaining Unknowns Before Implementation Approval
+```powershell
+Set-Location web
+npm ci
+npm run lint
+npm run typecheck
+npm run build
+```
 
-- Choose the exact package manager: `uv` is the Phase 1 default; confirm it is available in the target environment.
-- Confirm supported Python version; target Python 3.12 unless deployment constraints require otherwise.
-- Choose the managed cloud, PostgreSQL service, queue model, and backup mechanism during the deployment design phase.
-- Select the AI provider only after the fixed Hebrew benchmark and current terms/pricing review.
-- Choose the CI security tools supported by the selected repository platform.
-- Confirm Meta application details, the production phone number, utility templates, delivery regions, and current Israel rates before live testing.
-- Confirm task retention duration and operational alert destinations.
-- Confirm the exact backup restore RPO/RTO targets.
+Add deterministic tests for API input limits, create/list/complete flows, unsupported commands, and invalid task IDs. Verify the frontend build and local API proxy before expanding features.
 
-## Incremental Delivery After Phase 1
+## Next Delivery Steps
 
-1. Domain models, migrations, PostgreSQL repositories, and repository tests.
-2. WhatsApp verification, defensive parsing, fast acknowledgement, and inbound idempotency. Phase 2B provides a mocked end-to-end implementation with no live Meta calls plus an outbound Meta Cloud API adapter disabled by default.
-3. Deterministic create/list/complete flows end to end.
-4. Low-cost AI adapter, strict structured extraction, and provider corpus benchmark.
-5. Outbound WhatsApp replies and controlled live smoke test.
-6. Update, undo, soft-delete, restore, and scheduled purge.
-7. Reminders, utility templates, retry behavior, and Israel DST tests.
-8. Daily summary, pagination, snooze, deployment, backups, monitoring, and budget controls.
-9. Optional dashboard, embeddings, RAG, MCP, agent frameworks, and local-model experiments only after MVP metrics justify them.
+1. Finish and verify the chat and task-table vertical slice against the isolated PostgreSQL test database.
+2. Verify the limited, confirmation-required AI trial with mocked provider tests before any paid request; then benchmark GPT-6 Luna against Claude Haiku 5.5 within the $5/month budget.
+3. Keep automatic AI mutations disabled until the evaluation threshold is met; add broader actions only in approved, tested increments.
+4. Add authentication and authorization before any non-local deployment.
+5. Evaluate the expanded editing, date and on-demand reminder conversations against real
+   Hebrew requests before enabling automatic AI mutations. Scheduled purge, backup, monitoring,
+   and recovery remain separate decisions.
 
-## MVP Definition of Done
-
-The MVP is done only when it creates a WhatsApp task and confirms it within 10 seconds under normal conditions, processes duplicate webhooks once, restricts access to the allowlisted number, passes fixed-clock Hebrew and DST tests, blocks invalid AI output from persistence, supports deterministic commands while AI is disabled, keeps deleted tasks restorable until retention expires, purges only in the scheduled job, sends reminders idempotently, enforces observable AI limits, passes CI quality/security checks, restores a tested backup, and includes deployment and recovery runbooks.
+Do not reintroduce WhatsApp, Meta, or public deployment without an explicit product decision. The early trial is limited to previewed, explicitly confirmed mutations; paid requests remain opt-in.

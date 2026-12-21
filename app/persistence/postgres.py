@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -9,6 +9,7 @@ import psycopg
 from psycopg import Connection
 from psycopg.rows import dict_row
 
+from app.reminders.models import Reminder
 from app.tasks.models import Task, TaskPriority, TaskStatus
 
 ConnectionType = Connection[dict[str, Any]]
@@ -67,11 +68,11 @@ class PostgresTaskRepository:
                 """
                 INSERT INTO tasks (
                     id, title, notes, status, priority, due_at, timezone,
-                    source_message_id, created_at, updated_at, completed_at,
+                    created_at, updated_at, completed_at,
                     version, deleted_at, purge_after_at
                 ) VALUES (
                     %(id)s, %(title)s, %(notes)s, %(status)s, %(priority)s,
-                    %(due_at)s, %(timezone)s, %(source_message_id)s,
+                    %(due_at)s, %(timezone)s,
                     %(created_at)s, %(updated_at)s, %(completed_at)s,
                     %(version)s, %(deleted_at)s, %(purge_after_at)s
                 )
@@ -105,7 +106,6 @@ class PostgresTaskRepository:
                     priority = %(priority)s,
                     due_at = %(due_at)s,
                     timezone = %(timezone)s,
-                    source_message_id = %(source_message_id)s,
                     updated_at = %(updated_at)s,
                     completed_at = %(completed_at)s,
                     version = %(version)s,
@@ -135,6 +135,136 @@ class PostgresTaskRepository:
             ).fetchall()
         return [self._task_from_row(row) for row in rows]
 
+    def list_tasks(
+        self,
+        search: str | None,
+        status: TaskStatus | None,
+        limit: int,
+        offset: int,
+        *,
+        deleted: bool = False,
+    ) -> tuple[list[Task], int]:
+        escaped_search = (
+            search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            if search is not None
+            else None
+        )
+        parameters = {
+            "status": status.value if status is not None else None,
+            "search": f"%{escaped_search}%" if escaped_search is not None else None,
+            "limit": limit,
+            "offset": offset,
+            "deleted": deleted,
+        }
+
+        with self._connection() as connection:
+            count_row = connection.execute(
+                """
+                SELECT COUNT(*) AS total FROM tasks
+                WHERE ((%(deleted)s AND deleted_at IS NOT NULL)
+                       OR (NOT %(deleted)s AND deleted_at IS NULL))
+                  AND (%(status)s::text IS NULL OR status = %(status)s)
+                  AND (
+                    %(search)s::text IS NULL
+                    OR title ILIKE %(search)s ESCAPE E'\\\\'
+                    OR notes ILIKE %(search)s ESCAPE E'\\\\'
+                  )
+                """,
+                parameters,
+            ).fetchone()
+            rows = connection.execute(
+                """
+                SELECT * FROM tasks
+                WHERE ((%(deleted)s AND deleted_at IS NOT NULL)
+                       OR (NOT %(deleted)s AND deleted_at IS NULL))
+                  AND (%(status)s::text IS NULL OR status = %(status)s)
+                  AND (
+                    %(search)s::text IS NULL
+                    OR title ILIKE %(search)s ESCAPE E'\\\\'
+                    OR notes ILIKE %(search)s ESCAPE E'\\\\'
+                  )
+                ORDER BY created_at DESC, id DESC
+                LIMIT %(limit)s OFFSET %(offset)s
+                """,
+                parameters,
+            ).fetchall()
+
+        if count_row is None:
+            raise RuntimeError("PostgreSQL did not return a task count")
+        return [self._task_from_row(row) for row in rows], int(count_row["total"])
+
+    def add_reminder(
+        self, task_id: int, scheduled_at: datetime, expected_task_version: int | None = None
+    ) -> Reminder:
+        with self._connection() as connection:
+            active_task = connection.execute(
+                """
+                SELECT id FROM tasks
+                WHERE id = %(task_id)s AND deleted_at IS NULL
+                  AND (%(version)s::bigint IS NULL OR version = %(version)s)
+                FOR UPDATE
+                """,
+                {"task_id": task_id, "version": expected_task_version},
+            ).fetchone()
+            if active_task is None:
+                raise ValueError("Task was modified or is not active")
+            row = connection.execute(
+                """
+                INSERT INTO reminders (task_id, scheduled_at, status)
+                VALUES (%(task_id)s, %(scheduled_at)s, 'pending')
+                RETURNING id, task_id, scheduled_at
+                """,
+                {"task_id": task_id, "scheduled_at": scheduled_at},
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("PostgreSQL did not return the inserted reminder")
+        return Reminder(row["id"], row["task_id"], row["scheduled_at"])
+
+    def get_reminder(self, reminder_id: int) -> Reminder | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT r.id, r.task_id, r.scheduled_at FROM reminders r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE r.id = %(id)s AND r.status = 'pending' AND t.deleted_at IS NULL
+                """,
+                {"id": reminder_id},
+            ).fetchone()
+        return None if row is None else Reminder(row["id"], row["task_id"], row["scheduled_at"])
+
+    def list_reminders(self, limit: int) -> list[Reminder]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT r.id, r.task_id, r.scheduled_at FROM reminders r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE r.status = 'pending' AND t.deleted_at IS NULL
+                ORDER BY r.scheduled_at, r.id LIMIT %(limit)s
+                """,
+                {"limit": limit},
+            ).fetchall()
+        return [Reminder(row["id"], row["task_id"], row["scheduled_at"]) for row in rows]
+
+    def reschedule_reminder(
+        self, reminder_id: int, expected_at: datetime, scheduled_at: datetime
+    ) -> Reminder:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                UPDATE reminders r SET scheduled_at = %(scheduled_at)s
+                WHERE r.id = %(id)s AND r.status = 'pending'
+                  AND r.scheduled_at = %(expected_at)s
+                  AND EXISTS (
+                      SELECT 1 FROM tasks t WHERE t.id = r.task_id AND t.deleted_at IS NULL
+                  )
+                RETURNING r.id, r.task_id, r.scheduled_at
+                """,
+                {"id": reminder_id, "expected_at": expected_at, "scheduled_at": scheduled_at},
+            ).fetchone()
+        if row is None:
+            raise ValueError("Reminder was modified or is not active")
+        return Reminder(row["id"], row["task_id"], row["scheduled_at"])
+
     @staticmethod
     def _task_parameters(task: Task) -> dict[str, Any]:
         values = task.model_dump()
@@ -152,7 +282,6 @@ class PostgresTaskRepository:
             priority=TaskPriority(row["priority"]),
             due_at=row["due_at"],
             timezone=row["timezone"],
-            source_message_id=row["source_message_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             completed_at=row["completed_at"],

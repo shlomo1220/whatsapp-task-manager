@@ -1,54 +1,104 @@
-# WhatsApp AI Task Manager
+# סדר יום — מנהל המשימות האישי
 
-A Hebrew-first, single-user task manager controlled through the official WhatsApp Business Cloud API. Phase 1 is a local foundation and does not call WhatsApp, an AI provider, PostgreSQL, or any paid service.
+צ׳אט web בעברית לניהול משימות אישיות. הממשק וה־API רצים מקומית בלבד; חיבור ניסיוני ל־OpenAI קיים אך כבוי כברירת מחדל. אין חיבור ל־WhatsApp.
 
-See [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) for the architecture and delivery boundaries.
+## דרישות
 
-## Phase 1 Development
+- Python 3.12 ומעלה ו־`uv`
+- Node.js 20.19 ומעלה (או 22.13 ומעלה) ו־npm
 
-Requires Python 3.12 or newer and `uv`.
+## הפעלה מקומית
+
+בחלון PowerShell ראשון, מתיקיית הפרויקט:
 
 ```powershell
 uv sync --dev
+uv run uvicorn app.main:app --host 127.0.0.1 --reload
+```
+
+בחלון PowerShell שני:
+
+```powershell
+Set-Location web
+npm ci
+npm run dev
+```
+
+פתח את כתובת ה־Vite שמוצגת בטרמינל, בדרך כלל `http://127.0.0.1:5173`. ממשק הצ׳אט שולח בקשות ל־FastAPI המקומי; בדיקת מצב השרת זמינה ב־`http://127.0.0.1:8000/health`.
+
+כברירת מחדל המשימות נשמרות בזיכרון ונמחקות כשהשרת נעצר. כדי לשמור אותן ב־PostgreSQL, הגדר ב־`.env` המקומי `APP_STORAGE_BACKEND=postgres` ואת `APP_DATABASE_URL` למסד היישום, ואז הרץ `uv run alembic upgrade head`. מסד היישום חייב להיות נפרד ממסד הבדיקות: בדיקות PostgreSQL משתמשות ב־`DATABASE_URL` ומאפסות טבלאות.
+
+## פקודות זמינות בצ׳אט
+
+- `צור משימה: לקנות חלב`
+- `מה יש לי היום`
+- `הראה לי משימות להיום`
+- `סיימתי את משימה 1`
+- `הצג תזכורות`
+- `הוסף תזכורת למשימה 1`
+- `נודניק תזכורת 1 ל-10 דקות`
+- `תעביר אותו לדחוף`
+- `תמחק את המשימה האחרונה`
+
+בעת יצירת משימה הצ׳אט מבקש מועד, למשל `מחר 14:00`, או `ללא מועד`. אם יש מועד,
+הוא שואל אם ליצור תזכורת לאותו זמן; אפשר גם לבחור `מועד אחר`. תזכורות מוצגות רק
+לפי בקשה — אין התראות אוטומטיות. פקודות שמשנות תזכורת דורשות אישור עם קוד.
+
+שתי הפקודות האחרונות מתייחסות למשימה האחרונה שזוהתה באופן חד־משמעי בצ׳אט,
+ומבקשות אישור עם קוד. אם אין משימה כזו או שהוצגה רשימה של כמה משימות, יש לציין
+מספר משימה. ההקשר משותף לחלונות הצ׳אט המקומיים ונמחק בהפעלה מחדש של השרת.
+כשחיבור AI כבוי, פקודות אחרות מחזירות הסבר על הפקודות הנתמכות. תכנון והערכת מודל עברי מתוארים ב־[docs/AI_EVALUATION.md](docs/AI_EVALUATION.md).
+
+## חיבור AI ניסיוני
+
+בקובץ `.env` המקומי שבתיקיית הפרויקט, הוסף שורה `OPENAI_API_KEY=` ומיד אחרי סימן השוויון הדבק את המפתח הפרטי שלך. אם הקובץ אינו קיים, צור אותו; אם הוא כבר קיים, אין להחליף או למחוק את תוכנו. אל תכניס את המפתח ל־`.env.example`, לצ׳אט או לקובצי הממשק.
+
+כל עוד `AI_ENABLED=false` או `AI_ALLOW_LIVE_REQUESTS=false`, לא נשלחות בקשות ל־OpenAI. כשהחיבור יופעל במפורש, הודעות שאינן פקודות רגילות יישלחו לשירות החיצוני ועשויות להיות כרוכות בתשלום; אל תכלול בהן מידע רגיש. הבקשות מוגבלות ל־100 ביום מקומי לפי `APP_TIMEZONE`; הנתונים על מספר הניסיונות והטוקנים נשמרים בקובץ מקומי מוחרג מ־Git.
+
+בשלב הניסיוני ניתן להציע יצירה, חיפוש וסינון, עריכת שם, הערות, עדיפות, מצב ומועד,
+השלמה, פתיחה מחדש, העברה לפח ושחזור, וכן הצגה, יצירה ודחייה של תזכורות. בפעולה
+על משימה או תזכורת קיימת יש לציין את מספרה, או להפנות למשימה האחרונה שזוהתה
+בצ׳אט כאשר ההקשר חד־משמעי. כל שינוי שמוצע על ידי AI דורש אישור
+נפרד בצ׳אט. אם שעה חסרה או אינה חד־משמעית, הצ׳אט מבקש שעה מפורשת; זמנים מפורשים
+בשעון קיץ/חורף שאינם קיימים או שאינם חד־משמעיים נדחים. שינוי מועד המשימה אינו
+משנה תזכורות קיימות, והצ׳אט מציין זאת לפני האישור. דחיית תזכורת דורשת משך;
+דחיית תזכורת עתידית נספרת מהמועד המקורי שלה, ודחיית תזכורת שכבר הגיעה נספרת
+מהזמן הנוכחי.
+
+מכסת הבקשות אינה תקרת חיוב בדולרים; יש לעקוב גם אחר החיוב וההגדרות אצל OpenAI.
+הפעולות החדשות נבדקו עם ספק מדומה בלבד ולא אומתו מול מודל אמיתי.
+
+## API למשימות
+
+- `GET /api/tasks` מחזיר רשימה עם חיפוש (`q`), סינון (`status`) ועימוד (`limit`, `offset`).
+- `GET /api/tasks/{id}` מחזיר משימה פעילה.
+- `PATCH /api/tasks/{id}` מעדכן כותרת, הערות, עדיפות, מועד או סטטוס. עדכון הסטטוס מכבד את מעברי המצב של המשימה; מועד חייב לכלול אזור זמן, ומותר לשלוח `null` כדי להסיר מועד.
+
+ערכי הסטטוס הם `todo`, `in_progress` ו־`done`; ערכי העדיפות הם `low`, `normal` ו־`high`.
+אפשר להעביר משימות לפח ולשחזר אותן, אך מחיקה קבועה אינה זמינה דרך ה־API.
+
+## בדיקות
+
+```powershell
 uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy app tests
 ```
 
-Run the local API with:
+בדיקות ה־UI:
 
 ```powershell
-uv run uvicorn app.main:app --reload
+Set-Location web
+npm run lint
+npm run typecheck
+npm run build
 ```
 
-Health check: `GET /health`.
+## אבטחה ופרטיות
 
-## Phase 2B WhatsApp Webhook Development
+הצ׳אט אינו כולל אימות משתמש בשלב זה, ולכן יש להריץ את שני השרתים כשהם קשורים ל־localhost בלבד. אין לפרסם אותם לאינטרנט לפני הוספת אימות והרשאות. קובץ `.env` מקומי אינו נכנס ל־Git; אל תשלח סיסמאות או מפתחות בצ׳אט.
 
-The webhook routes are active only when `ALLOWED_WHATSAPP_NUMBER` is configured. `GET /webhook` verifies the Meta subscription challenge, and `POST /webhook` verifies `X-Hub-Signature-256`, enforces payload and sender rate limits, parses supported text messages, deduplicates message IDs, and runs deterministic commands in a background task.
+החיבור ל־WhatsApp הוסר מהאפליקציה. אם נשארו בקובץ `.env` המקומי טוקנים ישנים של Meta, הסר אותם מקומית ובטל אותם דרך Meta; הקוד החדש אינו משתמש בהם.
 
-Local and CI tests use an in-memory outbound client. No WhatsApp token or live Meta request is required. The production adapter is `MetaCloudWhatsAppClient`, but it is used only when `WHATSAPP_LIVE_ENABLED=true`.
-
-Before a controlled live smoke test, place these values in the local `.env` or managed secret store: `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, and `ALLOWED_WHATSAPP_NUMBER`. Never paste them into chat, commit them, or log them. The Graph API version and outbound timeout are configurable through `WHATSAPP_GRAPH_API_VERSION` and `WHATSAPP_OUTBOUND_TIMEOUT_SECONDS`.
-
-Live mode must remain disabled until a managed HTTPS host, PostgreSQL service, public webhook URL, and Meta app webhook subscription are ready. See [docs/WHATSAPP_SETUP.md](docs/WHATSAPP_SETUP.md).
-
-## Phase 2A Database Development
-
-Start the local PostgreSQL 17 service:
-
-```powershell
-docker compose up -d --wait postgres
-$env:DATABASE_URL = "postgresql+psycopg://task_manager:task_manager_test@localhost:5432/task_manager"
-uv run alembic upgrade head
-uv run pytest
-```
-
-Stop and remove the ephemeral database container with `docker compose down`.
-
-The PostgreSQL integration tests skip cleanly when `DATABASE_URL` is unavailable. CI provides PostgreSQL, applies all migrations, and runs the full suite against the real database.
-
-## Configuration
-
-Copy `.env.example` to `.env` only for local development. The committed example contains development placeholders, not production credentials. Production credentials belong in the managed host's secret store and must never be committed or logged.
+החלטות הארכיטקטורה ושלבי ההמשך נמצאים ב־[docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
