@@ -5,7 +5,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from datetime import time as local_time
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -24,6 +24,11 @@ from app.tasks.time import local_datetime_to_utc
 logger = get_logger(__name__)
 
 _PRIORITY_LABELS = {"low": "נמוכה", "normal": "רגילה", "high": "גבוהה"}
+_PRIORITY_VALUES: dict[str, Literal["low", "normal", "high"]] = {
+    "נמוכה": "low",
+    "רגילה": "normal",
+    "גבוהה": "high",
+}
 _STATUS_LABELS = {"todo": "לביצוע", "in_progress": "בתהליך", "done": "הושלמה"}
 _CONTEXT_REFERENCE = re.compile(
     r"(?<!\w)(?:אותו|אותה|את זה|המשימה האחרונה|המשימה הזאת|המשימה הזו|אותה משימה)(?!\w)"
@@ -34,6 +39,76 @@ _CONTEXT_ACTION = re.compile(
     r"שחזר|שחזרי|תשחזר|תשחזרי|פתח|פתחי|תפתח|תפתחי)(?!\w)"
 )
 _EXPLICIT_TASK_REFERENCE = re.compile(r"(?:משימה|משימת|מספר)(?:\s+מספר)?\s*#?\s*\d+")
+_WEEKDAY_REFERENCE = re.compile(
+    r"(?<!\w)(?P<prefix>[בל]?)יום\s+"
+    r"(?P<day>ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)(?!\w)"
+)
+_WEEKDAY_NUMBERS = {
+    "ראשון": 6,
+    "שני": 0,
+    "שלישי": 1,
+    "רביעי": 2,
+    "חמישי": 3,
+    "שישי": 4,
+    "שבת": 5,
+}
+_NEXT_HOUR_REFERENCE = re.compile(r"(?<!\w)(?:לשעה הבאה|בעוד שעה)(?!\w)")
+_IMPLICIT_PRIORITY = re.compile(
+    r"(?:(?:תעביר|תעבירי|העבר|העבירי|שנה|תשנה)\s+"
+    r"(?:(?:אותו|אותה|את המשימה האחרונה)\s+)?"
+    r"|(?:את\s+)?המשימה האחרונה\s+(?:תעביר|תעבירי|העבר|העבירי|שנה|תשנה)\s+)"
+    r"ל?עדיפות\s+(גבוהה|רגילה|נמוכה)"
+)
+
+
+def _resolve_next_hour(message: str, now: datetime, timezone: ZoneInfo) -> str | None:
+    matches = list(_NEXT_HOUR_REFERENCE.finditer(message))
+    if not matches:
+        return message
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    before, after = message[: match.start()], message[match.end() :]
+    if (
+        re.search(r"(?:לא|בלי|כל|בכל)\s+$", before)
+        or re.match(r"\s+(?:וחצי|ורבע|ושליש|\u05d5-?\d)", after)
+        or re.search(
+            r"(?<!\w)(?:היום|מחר|מחרתיים)(?!\w)|"
+            r"(?<!\d)(?:\d{1,2}:\d{2}|\d{1,4}[/.-]\d{1,2})(?!\d)",
+            before + " " + after,
+        )
+        or _WEEKDAY_REFERENCE.search(before + " " + after)
+    ):
+        return None
+    if now.utcoffset() is None:
+        raise ValueError("The injected clock must return an aware datetime")
+    target = (now.astimezone(UTC) + timedelta(hours=1)).astimezone(timezone)
+    return before + target.strftime("%d/%m/%Y %H:%M") + after
+
+
+def _resolve_weekday(message: str, now: datetime, timezone: ZoneInfo) -> str | None:
+    matches = list(_WEEKDAY_REFERENCE.finditer(message))
+    if not matches:
+        return message
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    if (
+        re.search(r"(?:לא|בלי|כל|בכל)\s+$", message[: match.start()])
+        or re.match(
+            r"\s+(?:הבא|הבאה|הקרוב|הקרובה|שעבר|הקודם|הזה|הנוכחי)(?!\w)", message[match.end() :]
+        )
+        or re.search(r"שבוע(?:יים)?\s+(?:הבא|הבאה|הזה|שעבר|הקודם)(?!\w)", message)
+    ):
+        return None
+    if now.utcoffset() is None:
+        raise ValueError("The injected clock must return an aware datetime")
+    local_date = now.astimezone(timezone).date()
+    days = (_WEEKDAY_NUMBERS[match.group("day")] - local_date.weekday()) % 7
+    if days == 0:
+        return None
+    resolved = (local_date + timedelta(days=days)).strftime("%d/%m/%Y")
+    return message[: match.start()] + match.group("prefix") + resolved + message[match.end() :]
 
 
 def _update_patch(proposal: Proposal, due_at: datetime | None) -> TaskPatch:
@@ -93,6 +168,12 @@ def _due_date_matches_message(
         except ValueError:
             return False
     return bool(expected) and all(value == due_date for value in expected)
+
+
+def _due_time_matches_message(due_time: str, message: str) -> bool:
+    hour, minute = due_time.split(":")
+    hour_pattern = f"0?{int(hour)}" if int(hour) < 10 else hour
+    return re.search(rf"(?<!\d){hour_pattern}:{minute}(?!\d)", message) is not None
 
 
 @dataclass(frozen=True)
@@ -188,7 +269,7 @@ class AIHandler:
 
     def start_deterministic_creation(self, title: str) -> CommandResult:
         with self._lock:
-            if re.search(
+            if _WEEKDAY_REFERENCE.search(title) or re.search(
                 r"(?<!\w)(?:ל?מחר|היום|מחרתיים|בשבוע|בתאריך)(?!\w)|"
                 r"(?<!\d)(?:\d{1,4}[/.-]\d{1,2}|\d{1,2}:\d{2})(?!\d)",
                 title,
@@ -305,6 +386,19 @@ class AIHandler:
             self._due_draft = None
             return CommandResult(text="הבקשה פגה. נא לבקש שוב.", mutated=False)
         text = " ".join(message.strip().split())
+        if draft.proposal.action == "create" and draft.stage in {"date", "time"}:
+            priority_match = re.fullmatch(r"(.+?)\s+בעדיפות\s+(גבוהה|רגילה|נמוכה)", text)
+            if priority_match is not None:
+                text = priority_match.group(1)
+                proposal_data = draft.proposal.model_dump()
+                proposal_data["priority"] = _PRIORITY_VALUES[priority_match.group(2)]
+                updated_proposal = Proposal.model_validate(proposal_data)
+                draft = replace(
+                    draft,
+                    proposal=updated_proposal,
+                    description=f"ליצור משימה: {_describe_fields(updated_proposal)}",
+                )
+                self._due_draft = draft
         if draft.stage == "reminder":
             if text == "מועד אחר":
                 if self._reminders is None:
@@ -347,7 +441,7 @@ class AIHandler:
             )
             if match is None:
                 return CommandResult(
-                    text="נא לציין מועד כמו מחר 14:00 או 25/12/2026 14:00, או לכתוב ללא מועד.",
+                    text="נא לציין מועד אחד בלבד, למשל מחר 14:00, או לכתוב ללא מועד.",
                     mutated=False,
                 )
             date_text, time_text = match.groups()
@@ -509,8 +603,20 @@ class AIHandler:
                 if command is not None
                 else None
             )
+            now = self._clock()
+            date_message = _resolve_next_hour(message, now, self._timezone)
+            if date_message is None:
+                self._pending = None
+                return CommandResult(text="נא לציין מועד אחד מדויק.", mutated=False)
+            date_message = _resolve_weekday(date_message, now, self._timezone)
+            if date_message is None:
+                self._pending = None
+                return CommandResult(
+                    text="היום בשבוע אינו חד־משמעי. נא לציין תאריך מלא, למשל 25/12/2026.",
+                    mutated=False,
+                )
             if proposal is None and self._due_draft is not None:
-                return self._handle_due_draft(message, self._due_draft)
+                return self._handle_due_draft(date_message, self._due_draft)
             if proposal is None and self._snooze_draft is not None:
                 snooze_draft = self._snooze_draft
                 if time.monotonic() > snooze_draft.expires_at:
@@ -529,17 +635,32 @@ class AIHandler:
                     snooze_minutes=minutes,
                 )
             self._pending = None
-            resolved_message = message
-            if proposal is None and _CONTEXT_ACTION.match(message):
-                references = list(_CONTEXT_REFERENCE.finditer(message))
-                if len(references) == 1 and not _EXPLICIT_TASK_REFERENCE.search(message):
+            resolved_message = date_message
+            priority_match = _IMPLICIT_PRIORITY.fullmatch(" ".join(date_message.split()))
+            if proposal is None and priority_match is not None:
+                if self._last_task_id is None:
+                    return CommandResult(
+                        text="לא ברור לאיזו משימה הכוונה. נא לציין מספר משימה.",
+                        mutated=False,
+                    )
+                resolved_message = f"משימה {self._last_task_id}"
+                proposal = Proposal(
+                    action="update",
+                    title=None,
+                    task_id=self._last_task_id,
+                    priority=_PRIORITY_VALUES[priority_match.group(1)],
+                    confidence=1.0,
+                )
+            if proposal is None and _CONTEXT_ACTION.match(date_message):
+                references = list(_CONTEXT_REFERENCE.finditer(date_message))
+                if len(references) == 1 and not _EXPLICIT_TASK_REFERENCE.search(date_message):
                     if self._last_task_id is None:
                         return CommandResult(
                             text="לא ברור לאיזו משימה הכוונה. נא לציין מספר משימה.",
                             mutated=False,
                         )
                     resolved_message = _CONTEXT_REFERENCE.sub(
-                        f"משימה {self._last_task_id}", message, count=1
+                        f"משימה {self._last_task_id}", date_message, count=1
                     )
                     task_ref = rf"משימה\s+{self._last_task_id}"
                     if re.fullmatch(
@@ -726,7 +847,10 @@ class AIHandler:
                     description += "; עדיפות: רגילה"
 
             if proposal.due_date is not None and not _due_date_matches_message(
-                date.fromisoformat(proposal.due_date), message, self._clock(), self._timezone
+                date.fromisoformat(proposal.due_date),
+                resolved_message,
+                self._clock(),
+                self._timezone,
             ):
                 return CommandResult(
                     text="לא זיהיתי תאריך מדויק. נא לציין למשל מחר או 25/12/2026.",
@@ -748,8 +872,8 @@ class AIHandler:
                     return CommandResult(
                         text="מתי לבצע? כתוב למשל מחר 14:00 או ללא מועד.", mutated=False
                     )
-                if proposal.due_time is not None and re.search(
-                    rf"(?<!\d){re.escape(proposal.due_time)}(?!\d)", message
+                if proposal.due_time is not None and _due_time_matches_message(
+                    proposal.due_time, resolved_message
                 ):
                     return self._resolve_due(
                         date_draft,

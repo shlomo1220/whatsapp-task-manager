@@ -41,19 +41,22 @@ class FakeProvider:
 
 
 def build_client(
-    tmp_path: Path, proposal: Proposal, repository: InMemoryTaskRepository | None = None
+    tmp_path: Path,
+    proposal: Proposal,
+    repository: InMemoryTaskRepository | None = None,
+    now: datetime = NOW,
 ) -> tuple[TestClient, FakeProvider, TaskService]:
     repository = repository or InMemoryTaskRepository()
-    tasks = TaskService(repository, lambda: NOW)
+    tasks = TaskService(repository, lambda: now)
     provider = FakeProvider(proposal)
     usage = UsageTracker(tmp_path / "usage.sqlite3", 100, "Asia/Jerusalem")
     ai = AIHandler(
-        provider, usage, tasks, lambda: NOW, ReminderService(repository, tasks, lambda: NOW)
+        provider, usage, tasks, lambda: now, ReminderService(repository, tasks, lambda: now)
     )
     app = FastAPI()
     app.include_router(
         create_chat_router(
-            DeterministicCommandHandler(tasks, lambda: NOW, "Asia/Jerusalem"), tasks, ai
+            DeterministicCommandHandler(tasks, lambda: now, "Asia/Jerusalem"), tasks, ai
         )
     )
     return TestClient(app), provider, tasks
@@ -183,6 +186,39 @@ def test_last_discussed_task_can_be_prioritized_and_deleted(tmp_path: Path) -> N
         "/api/chat", json={"message": f"אשר {confirmation_code(preview['reply'])}"}
     ).json()["mutated"]
     assert tasks.get(1) is None and tasks.get_deleted(1) is not None
+    assert provider.calls == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["תעביר לעדיפות גבוהה", "את המשימה האחרונה תעביר לעדיפות גבוהה"],
+)
+def test_last_discussed_task_can_change_priority_without_model(
+    tmp_path: Path, message: str
+) -> None:
+    proposal = Proposal(action="clarify", title=None, task_id=None, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    client.post("/api/chat", json={"message": "צור משימה: בדיקה"})
+    client.post("/api/chat", json={"message": "ללא מועד"})
+
+    preview = client.post("/api/chat", json={"message": message}).json()
+    assert not preview["mutated"] and "משימה 1" in preview["reply"]
+    assert "גבוהה" in preview["reply"]
+    original = tasks.get(1)
+    assert original is not None and original.priority == "normal"
+    assert client.post(
+        "/api/chat", json={"message": f"אשר {confirmation_code(preview['reply'])}"}
+    ).json()["mutated"]
+    task = tasks.get(1)
+    assert task is not None and task.priority == "high"
+    assert provider.calls == 0
+
+
+def test_implicit_priority_requires_a_recent_task(tmp_path: Path) -> None:
+    proposal = Proposal(action="clarify", title=None, task_id=None, confidence=1.0)
+    client, provider, _ = build_client(tmp_path, proposal)
+    response = client.post("/api/chat", json={"message": "תעביר לעדיפות גבוהה"}).json()
+    assert not response["mutated"] and "מספר" in response["reply"]
     assert provider.calls == 0
 
 
@@ -348,6 +384,219 @@ def test_ai_create_asks_for_missing_time_and_reminder_before_confirmation(tmp_pa
     assert task is not None and task.due_at == datetime(2026, 6, 16, 11, 30, tzinfo=UTC)
     assert repository.list_reminders(100)[0].scheduled_at == task.due_at
     assert provider.calls == 1
+
+
+def test_create_date_reply_can_also_set_priority(tmp_path: Path) -> None:
+    proposal = Proposal(action="create", title="בדיקה", task_id=None, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    client.post("/api/chat", json={"message": "תוסיף משימה בדיקה"})
+    question = client.post("/api/chat", json={"message": "מחר ב4:56 בעדיפות גבוהה"}).json()
+    assert not question["mutated"] and "תזכורת" in question["reply"]
+    preview = client.post("/api/chat", json={"message": "כן"}).json()
+    assert "16/06/2026 04:56" in preview["reply"] and "גבוהה" in preview["reply"]
+    assert client.post(
+        "/api/chat", json={"message": f"אשר {confirmation_code(preview['reply'])}"}
+    ).json()["mutated"]
+    task = tasks.get(1)
+    assert task is not None and task.priority == "high"
+    assert task.due_at == datetime(2026, 6, 16, 1, 56, tzinfo=UTC)
+    assert provider.calls == 1
+
+
+def test_due_date_prompt_explains_that_only_one_choice_is_allowed(tmp_path: Path) -> None:
+    proposal = Proposal(action="create", title="בדיקה", task_id=None, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    client.post("/api/chat", json={"message": "תוסיף משימה בדיקה"})
+    response = client.post("/api/chat", json={"message": "מחר 14:00 או 25/12/2026 14:00"}).json()
+    assert not response["mutated"] and "מועד אחד" in response["reply"]
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+    assert provider.calls == 1
+
+
+def test_ai_create_for_one_hour_from_now(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proposal = Proposal(
+        action="create",
+        title="בדיקה",
+        task_id=None,
+        due_date="2026-06-15",
+        due_time="12:00",
+        confidence=1.0,
+    )
+    client, provider, tasks = build_client(tmp_path, proposal)
+    propose = Mock(wraps=provider.propose)
+    monkeypatch.setattr(provider, "propose", propose)
+    response = client.post("/api/chat", json={"message": "תוסיף לשעה הבאה בדיקה"}).json()
+    assert not response["mutated"] and "תזכורת" in response["reply"]
+    propose.assert_called_once_with("תוסיף 15/06/2026 12:00 בדיקה")
+    preview = client.post("/api/chat", json={"message": "לא"}).json()
+    assert "15/06/2026 12:00" in preview["reply"]
+    assert client.post(
+        "/api/chat", json={"message": f"אשר {confirmation_code(preview['reply'])}"}
+    ).json()["mutated"]
+    task = tasks.get(1)
+    assert task is not None and task.due_at == datetime(2026, 6, 15, 9, tzinfo=UTC)
+
+
+def test_ai_create_accepts_explicit_single_digit_hour(tmp_path: Path) -> None:
+    proposal = Proposal(
+        action="create",
+        title="בדיקה",
+        task_id=None,
+        due_date="2026-06-16",
+        due_time="04:56",
+        confidence=1.0,
+    )
+    client, _, tasks = build_client(tmp_path, proposal)
+    response = client.post("/api/chat", json={"message": "תוסיף מחר ב4:56 בדיקה"}).json()
+    assert not response["mutated"] and "תזכורת" in response["reply"]
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+
+
+def test_ai_does_not_match_a_single_digit_inside_another_hour(tmp_path: Path) -> None:
+    proposal = Proposal(
+        action="create",
+        title="בדיקה",
+        task_id=None,
+        due_date="2026-06-16",
+        due_time="04:56",
+        confidence=1.0,
+    )
+    client, _, tasks = build_client(tmp_path, proposal)
+    response = client.post("/api/chat", json={"message": "תוסיף מחר ב14:56 בדיקה"}).json()
+    assert not response["mutated"] and "שעה" in response["reply"]
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "תוסיף בעוד שעה וחצי בדיקה",
+        "תוסיף בעוד שעה \u05d5-30 דקות בדיקה",
+        "תוסיף לשעה הבאה מחר בדיקה",
+        "תוסיף לשעה הבאה ב22:00 בדיקה",
+    ],
+)
+def test_ambiguous_relative_hour_does_not_guess(tmp_path: Path, message: str) -> None:
+    proposal = Proposal(action="create", title="בדיקה", task_id=None, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    response = client.post("/api/chat", json={"message": message}).json()
+    assert not response["mutated"] and "מועד" in response["reply"]
+    assert provider.calls == 0
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+
+
+@pytest.mark.parametrize(
+    ("now", "due_date", "due_time", "reply"),
+    [
+        (datetime(2026, 6, 15, 20, 30, tzinfo=UTC), "2026-06-16", "00:30", "תזכורת"),
+        (datetime(2026, 3, 26, 23, 30, tzinfo=UTC), "2026-03-27", "03:30", "תזכורת"),
+        (datetime(2026, 10, 24, 21, 30, tzinfo=UTC), "2026-10-25", "01:30", "אינה חד־משמעית"),
+    ],
+)
+def test_next_hour_handles_midnight_and_dst(
+    tmp_path: Path, now: datetime, due_date: str, due_time: str, reply: str
+) -> None:
+    proposal = Proposal(
+        action="create",
+        title="בדיקה",
+        task_id=None,
+        due_date=due_date,
+        due_time=due_time,
+        confidence=1.0,
+    )
+    client, _, tasks = build_client(tmp_path, proposal, now=now)
+    response = client.post("/api/chat", json={"message": "תוסיף לשעה הבאה בדיקה"}).json()
+    assert not response["mutated"] and reply in response["reply"]
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+
+
+def test_ai_create_with_weekday_and_urgent_priority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposal = Proposal(
+        action="create",
+        title="משימת בדיקה",
+        task_id=None,
+        priority="high",
+        due_date="2026-06-17",
+        due_time="23:45",
+        confidence=1.0,
+    )
+    client, provider, tasks = build_client(tmp_path, proposal)
+    propose = Mock(wraps=provider.propose)
+    monkeypatch.setattr(provider, "propose", propose)
+
+    question = client.post(
+        "/api/chat", json={"message": "תוסיף ליום רביעי משימת בדיקה בשעה 23:45 דחוף"}
+    ).json()
+    assert not question["mutated"] and "תזכורת" in question["reply"]
+    propose.assert_called_once_with("תוסיף ל17/06/2026 משימת בדיקה בשעה 23:45 דחוף")
+    preview = client.post("/api/chat", json={"message": "לא"}).json()
+    assert "17/06/2026 23:45" in preview["reply"] and "גבוהה" in preview["reply"]
+    assert client.post(
+        "/api/chat", json={"message": f"אשר {confirmation_code(preview['reply'])}"}
+    ).json()["mutated"]
+    task = tasks.get(1)
+    assert task is not None
+    assert task.due_at == datetime(2026, 6, 17, 20, 45, tzinfo=UTC)
+    assert task.priority == "high"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "תוסיף ליום שני משימת בדיקה",
+        "תוסיף ליום רביעי הבא משימת בדיקה",
+        "תוסיף בשבוע הבא ביום רביעי משימת בדיקה",
+        "תוסיף לא ביום רביעי משימת בדיקה",
+        "תוסיף בכל יום רביעי משימת בדיקה",
+        "תוסיף ליום רביעי או יום חמישי משימת בדיקה",
+    ],
+)
+def test_ambiguous_weekday_asks_for_date_without_calling_provider(
+    tmp_path: Path, message: str
+) -> None:
+    proposal = Proposal(action="create", title="בדיקה", task_id=None, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+
+    response = client.post("/api/chat", json={"message": message}).json()
+    assert not response["mutated"] and "תאריך" in response["reply"]
+    assert provider.calls == 0
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+
+
+def test_ai_cannot_invent_a_different_weekday_date(tmp_path: Path) -> None:
+    proposal = Proposal(
+        action="create", title="בדיקה", task_id=None, due_date="2026-06-18", confidence=1.0
+    )
+    client, _, tasks = build_client(tmp_path, proposal)
+
+    response = client.post("/api/chat", json={"message": "תוסיף ליום רביעי בדיקה"}).json()
+    assert not response["mutated"] and "תאריך" in response["reply"]
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+
+
+def test_weekday_is_accepted_when_answering_due_date_prompt(tmp_path: Path) -> None:
+    proposal = Proposal(action="create", title="בדיקה", task_id=None, confidence=1.0)
+    client, _, tasks = build_client(tmp_path, proposal)
+    client.post("/api/chat", json={"message": "תוסיף בדיקה"})
+    question = client.post("/api/chat", json={"message": "יום רביעי 23:45"}).json()
+    assert not question["mutated"] and "תזכורת" in question["reply"]
+    preview = client.post("/api/chat", json={"message": "לא"}).json()
+    assert "17/06/2026 23:45" in preview["reply"]
+    assert client.post(
+        "/api/chat", json={"message": f"אשר {confirmation_code(preview['reply'])}"}
+    ).json()["mutated"]
+    assert tasks.get(1) is not None
+
+
+def test_weekday_embedded_in_exact_creation_is_not_saved_in_title(tmp_path: Path) -> None:
+    proposal = Proposal(action="clarify", title=None, task_id=None, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    response = client.post("/api/chat", json={"message": "צור משימה: בדיקה ביום רביעי"}).json()
+    assert not response["mutated"] and "שם המשימה" in response["reply"]
+    assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+    assert provider.calls == 0
 
 
 def test_application_wires_mocked_ai_date_and_reminder_end_to_end(
