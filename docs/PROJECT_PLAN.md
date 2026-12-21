@@ -33,6 +33,11 @@ The first release runs only on the user's computer. The chat has no login yet, s
   title is rejected rather than silently saved as part of the title.
 - Until a retention period and scheduled purge are separately specified, deleted tasks remain
   recoverable with no scheduled permanent deletion.
+- Approved follow-up: a local-only, Hebrew project-information sidebar may answer using a curated,
+  non-private knowledge base and the existing optional AI provider. Local, manually curated
+  topic/paraphrase matching supplies relevant passages; there are no runtime embeddings, vector
+  database, additional service, or new model call for retrieval. This does not enable automatic
+  task mutations or change their confirmation requirements.
 
 ## Architecture
 
@@ -66,6 +71,8 @@ The browser only renders messages and sends user text to the local API. Domain s
 - `app/tasks/`: task entities, state transitions, and domain validation.
 - `app/persistence/`: repository protocol, in-memory development storage, PostgreSQL implementation.
 - `app/operations/`: health, redacted structured logs, and correlation IDs.
+- `app/about/`: allowlisted product knowledge, local retrieval, and an isolated question API with
+  no access to task repositories.
 
 Domain code must not depend on React, FastAPI, SQL drivers, or AI libraries. AI may return only validated, allow-listed action data; it receives no database credentials, SQL access, or executable tools. Frontend and backend communicate only through the typed JSON API contract.
 

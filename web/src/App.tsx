@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
+import AboutPanel from './AboutPanel'
 import './App.css'
 
 type ChatMessage = {
@@ -364,6 +365,8 @@ function App() {
             </button>
           </div>
         </div>
+
+        <AboutPanel />
 
         <div className="sidebar-bottom">
           <div className="local-status">

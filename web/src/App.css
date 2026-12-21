@@ -17,6 +17,7 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
+  overflow-y: auto;
   padding: 28px 18px 18px;
   color: #e8edfb;
   background:
@@ -133,6 +134,85 @@
   border-radius: 50%;
   background: #a4b0ff;
   box-shadow: 0 0 12px rgba(164, 176, 255, 0.8);
+}
+
+.about-panel {
+  margin: 22px 4px 18px;
+  padding: 14px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.about-panel h2 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.about-panel p {
+  margin: 8px 0;
+  color: #b7c0d8;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.about-form {
+  display: grid;
+  gap: 7px;
+}
+
+.about-label {
+  font-size: 11px;
+  color: #e8edfb;
+}
+
+.about-form input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid #6d7897;
+  border-radius: 8px;
+  color: #151c31;
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+}
+
+.about-form button {
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: #596be0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+
+.about-form button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.about-panel .about-notice {
+  color: #c5cce0;
+  font-size: 10px;
+}
+
+.about-panel .about-result,
+.about-panel .about-error {
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 9px;
+  border-radius: 8px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.about-panel .about-error {
+  color: #ffd1d1;
 }
 
 .sidebar-bottom {
@@ -925,6 +1005,11 @@ textarea:focus-visible {
   outline-offset: 3px;
 }
 
+input:focus-visible {
+  outline: 3px solid rgba(100, 117, 232, 0.6);
+  outline-offset: 3px;
+}
+
 @keyframes typing {
   0%, 60%, 100% {
     transform: translateY(0);
@@ -945,7 +1030,12 @@ textarea:focus-visible {
   .sidebar {
     position: static;
     height: auto;
+    overflow: visible;
     padding: 12px 18px;
+  }
+
+  .about-panel {
+    margin: 14px 0 0;
   }
 
   .brand {

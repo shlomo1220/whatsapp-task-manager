@@ -5,6 +5,9 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from app.about.knowledge import load_knowledge
+from app.about.routes import create_about_router
+from app.about.service import AboutProvider, AboutService
 from app.ai.handler import AIHandler
 from app.ai.provider import OpenAIProvider, Provider
 from app.ai.usage import UsageTracker
@@ -54,6 +57,7 @@ def create_app(settings: Settings | None = None, clock: Clock = _utc_now) -> Fas
     task_service, reminder_service = _build_services(app_settings, clock)
     command_handler = DeterministicCommandHandler(task_service, clock, app_settings.timezone)
     provider: Provider | None = None
+    about_provider: AboutProvider | None = None
     usage: UsageTracker | None = None
     if app_settings.ai_enabled and app_settings.ai_allow_live_requests:
         if app_settings.openai_api_key is None:
@@ -61,9 +65,11 @@ def create_app(settings: Settings | None = None, clock: Clock = _utc_now) -> Fas
         for logger_name in ("openai", "httpx2", "httpcore2"):
             logging.getLogger(logger_name).setLevel(logging.WARNING)
         usage_path = Path(__file__).resolve().parent.parent / ".ai_usage.sqlite3"
-        provider = OpenAIProvider(
+        openai_provider = OpenAIProvider(
             app_settings.openai_api_key.get_secret_value(), clock, app_settings.timezone
         )
+        provider = openai_provider
+        about_provider = openai_provider
         usage = UsageTracker(usage_path, limit=100, timezone=app_settings.timezone)
     elif app_settings.ai_enabled:
         get_logger(__name__).warning("AI is disabled until live requests are explicitly allowed")
@@ -71,6 +77,9 @@ def create_app(settings: Settings | None = None, clock: Clock = _utc_now) -> Fas
         provider, usage, task_service, clock, reminder_service, app_settings.timezone
     )
     application.include_router(create_chat_router(command_handler, task_service, ai_handler))
+    application.include_router(
+        create_about_router(AboutService(load_knowledge(), about_provider, usage, clock))
+    )
 
     @application.get("/health")
     async def health() -> dict[str, str]:
