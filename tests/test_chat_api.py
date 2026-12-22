@@ -1,5 +1,6 @@
 import re
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -53,6 +54,52 @@ def test_deterministic_creation_does_not_silently_save_date_as_title(client: Tes
     response = client.post("/api/chat", json={"message": "צור משימה: לשטוף את הבית למחר"}).json()
     assert response["mutated"] is False
     assert "מועד" in response["reply"]
+    assert client.get("/api/tasks").json()["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "צור משימה להגיש טופס ב-20 ביוני 2026 בשעה 09:00",
+        "צור משימה: להגיש טופס ב-20/06/2026 09:00",
+    ],
+)
+def test_deterministic_creation_extracts_explicit_due_time(
+    client: TestClient, message: str
+) -> None:
+    response = client.post("/api/chat", json={"message": message}).json()
+    assert not response["mutated"] and "תזכורת" in response["reply"]
+    assert client.get("/api/tasks").json()["total"] == 0
+    result = client.post("/api/chat", json={"message": "לא"}).json()
+    assert result["mutated"]
+    task = client.get("/api/tasks/1").json()
+    assert task["title"] == "להגיש טופס"
+    assert task["due_at"] == "2026-06-20T06:00:00Z"
+
+
+def test_deterministic_creation_rejects_nonexistent_local_time(client: TestClient) -> None:
+    response = client.post(
+        "/api/chat", json={"message": "צור משימה לצאת מהבית ב-27 במרץ 2026 בשעה 02:30"}
+    ).json()
+    assert not response["mutated"] and "אינה קיימת" in response["reply"]
+    assert client.get("/api/tasks").json()["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "צור משימה בדיקה ב-25 באוקטובר 2026 בשעה 01:30",
+        "צור משימה בדיקה ב-31/02/2026 09:00",
+        "צור משימה בדיקה למחר ב-20/06/2026 09:00",
+        "צור משימה בדיקה לא ב-20 ביוני 2026 בשעה 09:00",
+        "צור משימה בדיקה ב-18 ביוני 2026 ב-20 ביוני 2026 בשעה 09:00",
+    ],
+)
+def test_deterministic_creation_rejects_ambiguous_or_invalid_date(
+    client: TestClient, message: str
+) -> None:
+    response = client.post("/api/chat", json={"message": message}).json()
+    assert not response["mutated"]
     assert client.get("/api/tasks").json()["total"] == 0
 
 

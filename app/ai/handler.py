@@ -19,7 +19,7 @@ from app.logging import get_logger
 from app.reminders.service import ReminderConflictError, ReminderService
 from app.tasks.models import Task, TaskDraft, TaskPatch, TaskPriority, TaskStatus
 from app.tasks.service import TaskConflictError, TaskService
-from app.tasks.time import local_datetime_to_utc
+from app.tasks.time import AmbiguousLocalTime, NonexistentLocalTime, local_datetime_to_utc
 
 logger = get_logger(__name__)
 
@@ -60,6 +60,66 @@ _IMPLICIT_PRIORITY = re.compile(
     r"|(?:את\s+)?המשימה האחרונה\s+(?:תעביר|תעבירי|העבר|העבירי|שנה|תשנה|שים)\s+)"
     r"[לב]?עדיפות\s+(גבוהה|רגילה|בינונית|נמוכה)"
 )
+_HEBREW_MONTHS = {
+    "ינואר": 1,
+    "פברואר": 2,
+    "מרץ": 3,
+    "אפריל": 4,
+    "מאי": 5,
+    "יוני": 6,
+    "יולי": 7,
+    "אוגוסט": 8,
+    "ספטמבר": 9,
+    "אוקטובר": 10,
+    "נובמבר": 11,
+    "דצמבר": 12,
+}
+_NAMED_DATE = re.compile(r"(?<!\d)(\d{1,2})\s+ב(" + "|".join(_HEBREW_MONTHS) + r")\s+(\d{4})(?!\d)")
+_NAMED_MONTH_DAY = re.compile(r"(?<!\d)\d{1,2}\s+ב(?:" + "|".join(_HEBREW_MONTHS) + r")(?!\w)")
+_CREATION_WITH_DUE = re.compile(
+    r"(?P<title>.+?)\s+"
+    r"(?:(?:ב-?|ל-?|בתאריך\s+)?"
+    r"(?:(?P<day>\d{1,2})\s+ב(?P<month>"
+    + "|".join(_HEBREW_MONTHS)
+    + r")\s+(?P<year>\d{4})|(?P<numeric>\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2}))"
+    r"|(?P<relative>היום|מחר|מחרתיים))\s+"
+    r"(?:(?:בשעה\s+|ב-?))?(?P<hour>\d{1,2}):(?P<minute>\d{2})"
+)
+_TASK_DUE_PREFIX = re.compile(
+    r"(?:קבע|קבעי|תזיז|תזיזי|העבר|העבירי|תעביר|תעבירי|"
+    r"עדכן|עדכני|תעדכן|תעדכני|שנה|שני|תשנה|תשני)"
+    r"\s+(?:את\s+)?(?:ה?משימה|משימת|מספר)(?:\s+מספר)?\s*#?\s*\d+"
+)
+_PERMANENT_DELETE = re.compile(
+    r"(?:מחק|מחקי|תמחק|תמחקי)\s+(?:את\s+)?"
+    r"(?:ה?משימה|משימת|מספר)(?:\s+מספר)?\s*#?\s*\d+\s+לצמיתות"
+)
+
+
+def _parse_explicit_due(
+    match: re.Match[str], now: datetime | None, timezone: ZoneInfo
+) -> tuple[date, local_time]:
+    time_value = local_time(int(match.group("hour")), int(match.group("minute")))
+    relative = match.group("relative")
+    numeric = match.group("numeric")
+    if relative is not None:
+        if now is None or now.utcoffset() is None:
+            raise RuntimeError("The injected clock must return an aware datetime")
+        days = {"היום": 0, "מחר": 1, "מחרתיים": 2}[relative]
+        date_value = now.astimezone(timezone).date() + timedelta(days=days)
+    elif numeric is not None:
+        if "/" in numeric:
+            day, month, year = (int(value) for value in numeric.split("/"))
+            date_value = date(year, month, day)
+        else:
+            date_value = date.fromisoformat(numeric)
+    else:
+        date_value = date(
+            int(match.group("year")),
+            _HEBREW_MONTHS[match.group("month")],
+            int(match.group("day")),
+        )
+    return date_value, time_value
 
 
 def _resolve_next_hour(message: str, now: datetime, timezone: ZoneInfo) -> str | None:
@@ -150,7 +210,10 @@ def _due_date_matches_message(
 ) -> bool:
     if now.utcoffset() is None:
         raise ValueError("The injected clock must return an aware datetime")
-    if re.search(r"(?:לא|בלי)\s+(?:ל)?(?:היום|מחרתיים|מחר)(?!\w)", message):
+    if re.search(
+        r"(?:לא|בלי)\s+(?:(?:ל)?(?:היום|מחרתיים|מחר)(?!\w)|(?:ב-?|ל-?)?\d)",
+        message,
+    ):
         return False
     expected: list[date] = []
     for relative in re.findall(r"(?<!\w)(?:ל|ב|מ)?(מחרתיים|מחר|היום)(?!\w)", message):
@@ -166,6 +229,11 @@ def _due_date_matches_message(
             else:
                 day, month, year = (int(value) for value in re.split(r"[/.-]", literal))
                 expected.append(date(year, month, day))
+        except ValueError:
+            return False
+    for day, month, year in _NAMED_DATE.findall(message):
+        try:
+            expected.append(date(int(year), _HEBREW_MONTHS[month], int(day)))
         except ValueError:
             return False
     return bool(expected) and all(value == due_date for value in expected)
@@ -270,10 +338,31 @@ class AIHandler:
 
     def start_deterministic_creation(self, title: str) -> CommandResult:
         with self._lock:
-            if _WEEKDAY_REFERENCE.search(title) or re.search(
-                r"(?<!\w)(?:ל?מחר|היום|מחרתיים|בשבוע|בתאריך)(?!\w)|"
-                r"(?<!\d)(?:\d{1,4}[/.-]\d{1,2}|\d{1,2}:\d{2})(?!\d)",
-                title,
+            explicit_due = _CREATION_WITH_DUE.fullmatch(" ".join(title.split()))
+            due_date: date | None = None
+            due_time: local_time | None = None
+            if explicit_due is not None:
+                relative = explicit_due.group("relative")
+                now = self._clock() if relative is not None else None
+                try:
+                    due_date, due_time = _parse_explicit_due(explicit_due, now, self._timezone)
+                except (ValueError, OverflowError):
+                    return CommandResult(
+                        text="התאריך או השעה אינם תקינים. נא לציין מועד מדויק.", mutated=False
+                    )
+                title = explicit_due.group("title")
+            if (
+                _WEEKDAY_REFERENCE.search(title)
+                or _NAMED_MONTH_DAY.search(title)
+                or (
+                    explicit_due is not None
+                    and re.search(r"(?<!\w)(?:לא|בלי|מלבד|במקום)\s*$", title)
+                )
+                or re.search(
+                    r"(?<!\w)(?:ל?מחר|היום|מחרתיים|בשבוע|בתאריך)(?!\w)|"
+                    r"(?<!\d)(?:\d{1,4}[/.-]\d{1,2}|\d{1,2}:\d{2})(?!\d)",
+                    title,
+                )
             ):
                 return CommandResult(
                     text="נא לכתוב רק את שם המשימה אחרי צור משימה, ולציין את המועד בשלב הבא.",
@@ -282,7 +371,7 @@ class AIHandler:
             proposal = Proposal(action="create", title=title, task_id=None, confidence=1.0)
             self._pending = None
             self._snooze_draft = None
-            self._due_draft = DueDraft(
+            draft = DueDraft(
                 proposal=proposal,
                 task_version=None,
                 description=f"ליצור משימה: {_describe_fields(proposal)}; עדיפות: רגילה",
@@ -290,6 +379,9 @@ class AIHandler:
                 expires_at=time.monotonic() + 300,
                 confirm_required=False,
             )
+            self._due_draft = draft
+            if due_date is not None and due_time is not None:
+                return self._resolve_due(draft, due_date, due_time)
             return CommandResult(text="מתי לבצע? כתוב למשל מחר 14:00 או ללא מועד.", mutated=False)
 
     def _preview(
@@ -348,15 +440,18 @@ class AIHandler:
             due_at = local_datetime_to_utc(
                 datetime.combine(date_value, time_value), self._timezone.key
             )
-        except ValueError:
+        except ValueError as error:
             stage: Literal["time", "reminder_time"] = (
                 "reminder_time" if draft.stage in {"reminder_date", "reminder_time"} else "time"
             )
             self._due_draft = replace(draft, stage=stage, due_date=date_value)
-            return CommandResult(
-                text="השעה אינה קיימת או אינה חד־משמעית. נא לבחור שעה אחרת בפורמט HH:MM.",
-                mutated=False,
-            )
+            if isinstance(error, NonexistentLocalTime):
+                message = "השעה אינה קיימת. נא לבחור שעה אחרת בפורמט HH:MM."
+            elif isinstance(error, AmbiguousLocalTime):
+                message = "השעה אינה חד־משמעית. נא לבחור שעה אחרת בפורמט HH:MM."
+            else:
+                message = "השעה אינה תקינה. נא לבחור שעה אחרת בפורמט HH:MM."
+            return CommandResult(text=message, mutated=False)
         if draft.stage in {"reminder_date", "reminder_time"}:
             return self._preview(
                 draft.proposal,
@@ -637,6 +732,11 @@ class AIHandler:
                 )
             self._pending = None
             resolved_message = date_message
+            normalized_message = " ".join(date_message.split())
+            if proposal is None and _PERMANENT_DELETE.fullmatch(normalized_message):
+                return CommandResult(
+                    text="לא ניתן לבצע פעולה זו. הפעולה אינה נתמכת.", mutated=False
+                )
             priority_match = _IMPLICIT_PRIORITY.fullmatch(" ".join(date_message.split()))
             if proposal is None and priority_match is not None:
                 if self._last_task_id is None:
@@ -685,6 +785,38 @@ class AIHandler:
                             priority="high",
                             confidence=1.0,
                         )
+            if (
+                proposal is None
+                and resolved_message == date_message
+                and _CONTEXT_ACTION.match(date_message)
+                and re.search(r"(?<!\w)ה?משימ(?:ה|ת)(?!\w)", date_message)
+                and not _EXPLICIT_TASK_REFERENCE.search(date_message)
+            ):
+                return CommandResult(
+                    text="לא ברור לאיזו משימה הכוונה. נא לציין מספר משימה.", mutated=False
+                )
+            explicit_due = _CREATION_WITH_DUE.fullmatch(normalized_message)
+            if (
+                proposal is None
+                and explicit_due is not None
+                and _TASK_DUE_PREFIX.fullmatch(explicit_due.group("title"))
+            ):
+                try:
+                    due_date, due_time = _parse_explicit_due(explicit_due, now, self._timezone)
+                    local_datetime_to_utc(datetime.combine(due_date, due_time), self._timezone.key)
+                except NonexistentLocalTime:
+                    return CommandResult(
+                        text="השעה אינה קיימת. נא לבחור שעה אחרת בפורמט HH:MM.", mutated=False
+                    )
+                except AmbiguousLocalTime:
+                    return CommandResult(
+                        text="השעה אינה חד־משמעית. נא לבחור שעה אחרת בפורמט HH:MM.",
+                        mutated=False,
+                    )
+                except (ValueError, OverflowError):
+                    return CommandResult(
+                        text="התאריך או השעה אינם תקינים. נא לציין מועד מדויק.", mutated=False
+                    )
             if proposal is None:
                 if self._provider is None or self._usage is None:
                     return None
@@ -699,12 +831,12 @@ class AIHandler:
                     return CommandResult(text="לא ניתן לבדוק את מגבלת ה־AI כרגע.", mutated=False)
                 try:
                     result = self._provider.propose(resolved_message)
-                except ProviderError:
+                except ProviderError as error:
                     try:
                         self._usage.finish(attempt_id, "failed", None, None)
                     except sqlite3.Error:
                         logger.error("AI usage result could not be recorded")
-                    logger.warning("AI provider request failed")
+                    logger.warning("AI provider request failed: %s", error.category.value)
                     return CommandResult(text="לא הצלחתי לעבד את ההודעה באמצעות AI.", mutated=False)
                 try:
                     self._usage.finish(
@@ -716,6 +848,10 @@ class AIHandler:
                 proposal = result.proposal
             if proposal.confidence < 0.9 or proposal.action == "clarify":
                 return CommandResult(text="לא הבנתי בביטחון. אפשר לנסח מחדש?", mutated=False)
+            if proposal.action == "reject":
+                return CommandResult(
+                    text="לא ניתן לבצע פעולה זו. הפעולה אינה נתמכת.", mutated=False
+                )
             if proposal.action == "list_reminders":
                 self._last_task_id = None
                 if self._reminders is None:
@@ -786,6 +922,29 @@ class AIHandler:
                 return CommandResult(
                     text="\n".join(lines) + f"\n({len(tasks)}/{total})", mutated=False
                 )
+
+            if proposal.action == "get":
+                task_id = proposal.task_id
+                if task_id is None or _reference(resolved_message, task_id, reminder=False) is None:
+                    return CommandResult(text="נא לציין מספר משימה, למשל משימה 1.", mutated=False)
+                task = self._tasks.get(task_id)
+                if task is None:
+                    return CommandResult(text="לא נמצאה משימה במספר הזה.", mutated=False)
+                self._last_task_id = task.id
+                due = (
+                    task.due_at.astimezone(self._timezone).strftime("%d/%m/%Y %H:%M")
+                    if task.due_at is not None
+                    else "ללא מועד"
+                )
+                lines = [
+                    f"משימה {task.id}: {task.title}",
+                    f"מצב: {_STATUS_LABELS[task.status.value]}",
+                    f"עדיפות: {_PRIORITY_LABELS[task.priority.value]}",
+                    f"מועד: {due}",
+                ]
+                if task.notes:
+                    lines.append(f"הערות: {task.notes}")
+                return CommandResult(text="\n".join(lines), mutated=False)
 
             version = None
             if proposal.action in {

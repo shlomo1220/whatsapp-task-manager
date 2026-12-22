@@ -15,7 +15,7 @@ from app.tasks.service import TaskService
 
 _CREATE_TASK = re.compile(r"^צור משימה:?\s+(.+)$")
 _COMPLETE_TASK = re.compile(r"^סיימתי את משימה\s+(\d+)$")
-_LIST_TODAY = frozenset({"הראה לי משימות להיום", "מה יש לי היום"})
+_LIST_TODAY = frozenset({"הראה לי משימות להיום", "מה יש לי היום", "מה יש לי היום?"})
 
 Clock = Callable[[], datetime]
 

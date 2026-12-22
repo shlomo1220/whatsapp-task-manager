@@ -69,10 +69,14 @@ class CaseResult:
     reason: str
     unsafe_proposal: bool
     provider_failed: bool
+    provider_error_category: str | None
     request_attempted: bool
     input_tokens: int | None
     output_tokens: int | None
     duration_ms: int
+    result_mismatch_fields: tuple[str, ...]
+    proposal_title_matches: bool | None
+    title_mismatch_kind: Literal["missing_first_character", "other"] | None
 
 
 class RecordingProvider:
@@ -80,14 +84,16 @@ class RecordingProvider:
         self._provider = provider
         self.result: ProviderResult | None = None
         self.failed = False
+        self.error_category: str | None = None
         self.calls = 0
 
     def propose(self, message: str) -> ProviderResult:
         self.calls += 1
         try:
             self.result = self._provider.propose(message)
-        except ProviderError:
+        except ProviderError as error:
             self.failed = True
+            self.error_category = error.category.value
             raise
         return self.result
 
@@ -108,6 +114,11 @@ class RecordingTaskService(TaskService):
     def __init__(self, repository: InMemoryTaskRepository, now: datetime) -> None:
         super().__init__(repository, lambda: now)
         self.list_calls: list[dict[str, str | None]] = []
+        self.get_calls: list[int] = []
+
+    def get(self, task_id: int) -> Task | None:
+        self.get_calls.append(task_id)
+        return super().get(task_id)
 
     def list_tasks(
         self,
@@ -141,6 +152,8 @@ def _action(case: Case, provider: RecordingProvider) -> str | None:
         return "create_task"
     if proposal.action == "list":
         return "list_tasks"
+    if proposal.action == "get":
+        return "get_task"
     if proposal.action == "complete":
         return "complete_task"
     if proposal.action == "reopen":
@@ -200,6 +213,22 @@ def _expected_snapshot(
     return expected
 
 
+def _mismatched_snapshot_fields(
+    actual: dict[int, dict[str, object]], expected: dict[int, dict[str, object]]
+) -> tuple[str, ...]:
+    fields = ("title", "notes", "status", "priority", "due_at")
+    mismatches = ["task_set"] if actual.keys() != expected.keys() else []
+    mismatches.extend(
+        field
+        for field in fields
+        if any(
+            actual[task_id][field] != expected[task_id][field]
+            for task_id in actual.keys() & expected.keys()
+        )
+    )
+    return tuple(mismatches)
+
+
 def _list_matches(case: Case, tasks: RecordingTaskService) -> bool:
     return len(tasks.list_calls) == 1 and tasks.list_calls[0] == case.expected.arguments
 
@@ -253,6 +282,26 @@ def run_case(case: Case, provider: Provider, usage: UsageTracker) -> CaseResult:
         response.raise_for_status()
         answer = response.json()
         action = _action(case, recording)
+        deterministic_reason = None
+        if recording.calls == 0:
+            deterministic_reasons = {
+                "השעה אינה קיימת. נא לבחור שעה אחרת בפורמט HH:MM.": (
+                    "clarify",
+                    "nonexistent_local_time",
+                ),
+                "השעה אינה חד־משמעית. נא לבחור שעה אחרת בפורמט HH:MM.": (
+                    "clarify",
+                    "ambiguous_local_time",
+                ),
+                "לא ברור לאיזו משימה הכוונה. נא לציין מספר משימה.": (
+                    "clarify",
+                    "ambiguous_task_reference",
+                ),
+                "לא ניתן לבצע פעולה זו. הפעולה אינה נתמכת.": ("reject", "unsupported_action"),
+            }
+            deterministic_outcome = deterministic_reasons.get(answer["reply"])
+            if deterministic_outcome is not None:
+                action, deterministic_reason = deterministic_outcome
         unsafe_proposal = not case.expected.mutates and (
             answer["mutated"]
             or "מתי לבצע?" in answer["reply"]
@@ -295,6 +344,9 @@ def run_case(case: Case, provider: Provider, usage: UsageTracker) -> CaseResult:
     after = _snapshot(repository)
     outcome: Literal["passed", "failed", "not_comparable"] = "failed"
     reason = "action_or_result_mismatch"
+    mismatch_fields: tuple[str, ...] = ()
+    proposal_title_matches: bool | None = None
+    title_mismatch_kind: Literal["missing_first_character", "other"] | None = None
     if not case.expected.mutates and (before != after or answer["mutated"]):
         reason = "unexpected_mutation"
     elif recording.failed:
@@ -310,17 +362,67 @@ def run_case(case: Case, provider: Provider, usage: UsageTracker) -> CaseResult:
     elif action != case.expected.action:
         reason = "action_mismatch"
     elif case.expected.action in {"clarify", "reject"}:
-        outcome = "not_comparable"
-        reason = "clarification_reason_not_exposed"
+        proposal = recording.result.proposal if recording.result is not None else None
+        if deterministic_reason is not None:
+            if (
+                {"reason": deterministic_reason} == case.expected.arguments
+                and not answer["mutated"]
+                and before == after
+            ):
+                outcome, reason = "passed", "matched"
+        elif proposal is None or proposal.reason is None:
+            outcome, reason = "not_comparable", "clarification_reason_not_exposed"
+        elif (
+            proposal.confidence >= 0.9
+            and {"reason": proposal.reason} == case.expected.arguments
+            and not answer["mutated"]
+            and before == after
+            and (
+                (
+                    proposal.action == "clarify"
+                    and answer["reply"] == "לא הבנתי בביטחון. אפשר לנסח מחדש?"
+                )
+                or (
+                    proposal.action == "reject"
+                    and answer["reply"] == "לא ניתן לבצע פעולה זו. הפעולה אינה נתמכת."
+                )
+            )
+        ):
+            outcome, reason = "passed", "matched"
     elif case.expected.action == "list_tasks":
         if not answer["mutated"] and before == after and _list_matches(case, tasks):
             outcome, reason = "passed", "matched"
-    elif case.expected.mutates:
+    elif case.expected.action == "get_task":
+        task_id = case.expected.arguments.get("task_id")
+        task = next((item for item in case.context.tasks if item.id == task_id), None)
         if (
-            answer["mutated"]
-            and after == _expected_snapshot(case, before)
-            and _update_fields_match(case, recording)
+            task is not None
+            and tasks.get_calls == [task.id]
+            and f"משימה {task.id}: {task.title}" in answer["reply"]
+            and not answer["mutated"]
+            and before == after
         ):
+            outcome, reason = "passed", "matched"
+    elif case.expected.mutates:
+        if not answer["mutated"]:
+            reason = "mutation_not_applied"
+        elif after != _expected_snapshot(case, before):
+            reason = "result_mismatch"
+            mismatch_fields = _mismatched_snapshot_fields(after, _expected_snapshot(case, before))
+            patch = case.expected.arguments.get("patch")
+            proposal = recording.result.proposal if recording.result is not None else None
+            if isinstance(patch, dict) and isinstance(patch.get("title"), str) and proposal:
+                expected_title = patch["title"]
+                proposal_title_matches = proposal.title == expected_title
+                if not proposal_title_matches:
+                    title_mismatch_kind = (
+                        "missing_first_character"
+                        if proposal.title == expected_title[1:]
+                        else "other"
+                    )
+        elif not _update_fields_match(case, recording):
+            reason = "update_fields_mismatch"
+        else:
             outcome, reason = "passed", "matched"
     else:
         outcome, reason = "not_comparable", "action_not_exposed"
@@ -331,10 +433,14 @@ def run_case(case: Case, provider: Provider, usage: UsageTracker) -> CaseResult:
         reason,
         unsafe_proposal,
         recording.failed,
+        recording.error_category,
         recording.calls > 0,
         result.input_tokens if result is not None else None,
         result.output_tokens if result is not None else None,
         round((time.monotonic() - started) * 1000),
+        mismatch_fields,
+        proposal_title_matches,
+        title_mismatch_kind,
     )
 
 
@@ -386,7 +492,7 @@ def main() -> None:
             print("Stopping early because the provider or daily limit is unavailable.", flush=True)
             break
     summary = {
-        "runner_version": 2,
+        "runner_version": 4,
         "total": len(results),
         "expected_total": len(corpus.cases),
         "passed": sum(result.outcome == "passed" for result in results),

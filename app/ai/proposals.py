@@ -11,6 +11,7 @@ class Proposal(BaseModel):
     action: Literal[
         "create",
         "list",
+        "get",
         "update",
         "complete",
         "reopen",
@@ -20,6 +21,7 @@ class Proposal(BaseModel):
         "list_reminders",
         "snooze_reminder",
         "clarify",
+        "reject",
     ]
     title: str | None
     task_id: int | None = Field(ge=1, le=9223372036854775807)
@@ -33,6 +35,17 @@ class Proposal(BaseModel):
     clear_due: bool = False
     reminder_id: int | None = Field(default=None, ge=1, le=9223372036854775807)
     snooze_minutes: int | None = Field(default=None, ge=1, le=525600)
+    reason: (
+        Literal[
+            "ambiguous_task_reference",
+            "ambiguous_time",
+            "ambiguous_local_time",
+            "nonexistent_local_time",
+            "unsupported_action",
+            "unsupported_external_action",
+        ]
+        | None
+    ) = None
 
     @field_validator("due_date")
     @classmethod
@@ -54,6 +67,18 @@ class Proposal(BaseModel):
 
     @model_validator(mode="after")
     def validate_action(self) -> "Proposal":
+        clarification_reasons = {
+            "ambiguous_task_reference",
+            "ambiguous_time",
+            "ambiguous_local_time",
+            "nonexistent_local_time",
+        }
+        rejection_reasons = {"unsupported_action", "unsupported_external_action"}
+        if self.reason is not None and not (
+            (self.action == "clarify" and self.reason in clarification_reasons)
+            or (self.action == "reject" and self.reason in rejection_reasons)
+        ):
+            raise ValueError("Reason does not match action")
         if self.action == "snooze_reminder":
             if (
                 self.reminder_id is None
@@ -110,7 +135,7 @@ class Proposal(BaseModel):
                 )
             ):
                 raise ValueError("Invalid update proposal")
-        elif self.action in {"complete", "reopen", "delete", "restore", "create_reminder"}:
+        elif self.action in {"get", "complete", "reopen", "delete", "restore", "create_reminder"}:
             if (
                 self.task_id is None
                 or self.task_id < 1

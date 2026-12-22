@@ -10,13 +10,13 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from openai import OpenAI, OpenAIError
+from openai import APITimeoutError, OpenAI, OpenAIError
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import SettingsConfigDict
 
 from app.ai.handler import AIHandler
 from app.ai.proposals import Proposal
-from app.ai.provider import OpenAIProvider, ProviderError, ProviderResult
+from app.ai.provider import OpenAIProvider, ProviderError, ProviderFailure, ProviderResult
 from app.ai.usage import DailyLimitReached, UsageTracker
 from app.chat import create_chat_router
 from app.commands.deterministic import DeterministicCommandHandler
@@ -160,6 +160,116 @@ def test_ai_cannot_invent_task_id(tmp_path: Path) -> None:
     response = client.post("/api/chat", json={"message": "סמן את זה כהושלם"}).json()
     assert response["mutated"] is False
     assert "מספר" in response["reply"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["תסמן את המשימה של הבנק כהושלמה", "תעדכן את המשימה לעדיפות גבוהה"],
+)
+def test_ambiguous_task_mutation_is_rejected_before_provider(tmp_path: Path, message: str) -> None:
+    proposal = Proposal(action="complete", title=None, task_id=1, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    tasks.create(TaskDraft(title="בדיקה"))
+    response = client.post("/api/chat", json={"message": message}).json()
+    assert not response["mutated"] and "מספר" in response["reply"]
+    assert provider.calls == 0
+    task = tasks.get(1)
+    assert task is not None and task.status is TaskStatus.TODO
+
+
+def test_permanent_deletion_is_rejected_before_provider(tmp_path: Path) -> None:
+    proposal = Proposal(action="delete", title=None, task_id=1, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    tasks.create(TaskDraft(title="בדיקה"))
+    response = client.post("/api/chat", json={"message": "מחק את משימה 1 לצמיתות"}).json()
+    assert not response["mutated"] and "אינה נתמכת" in response["reply"]
+    assert provider.calls == 0
+    assert tasks.get(1) is not None
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("קבע את משימה 1 ל-25 באוקטובר 2026 בשעה 01:30", "אינה חד־משמעית"),
+        ("קבע את משימה 1 ל-25/10/2026 01:30", "אינה חד־משמעית"),
+        ("קבע את משימה 1 ל-27/03/2026 02:30", "אינה קיימת"),
+    ],
+)
+def test_invalid_dst_update_is_rejected_before_provider(
+    tmp_path: Path, message: str, expected: str
+) -> None:
+    proposal = Proposal(
+        action="update",
+        title=None,
+        task_id=1,
+        due_date="2026-10-25",
+        due_time="01:30",
+        confidence=1.0,
+    )
+    client, provider, tasks = build_client(
+        tmp_path, proposal, now=datetime(2026, 10, 24, 8, tzinfo=UTC)
+    )
+    tasks.create(TaskDraft(title="בדיקה"))
+    response = client.post("/api/chat", json={"message": message}).json()
+    assert not response["mutated"] and expected in response["reply"]
+    assert provider.calls == 0
+    task = tasks.get(1)
+    assert task is not None and task.due_at is None
+
+
+def test_ai_cannot_use_an_explicitly_negated_date(tmp_path: Path) -> None:
+    proposal = Proposal(
+        action="update",
+        title=None,
+        task_id=1,
+        due_date="2026-06-18",
+        due_time="18:30",
+        confidence=1.0,
+    )
+    client, _, tasks = build_client(tmp_path, proposal)
+    tasks.create(TaskDraft(title="בדיקה"))
+    response = client.post(
+        "/api/chat", json={"message": "תזיז את משימה 1 לא ב-18 ביוני 2026 בשעה 18:30"}
+    ).json()
+    assert not response["mutated"] and "תאריך מדויק" in response["reply"]
+    task = tasks.get(1)
+    assert task is not None and task.due_at is None
+
+
+def test_ai_get_requires_an_explicit_task_number(tmp_path: Path) -> None:
+    proposal = Proposal.model_validate(
+        {"action": "get", "title": None, "task_id": 1, "confidence": 1.0}
+    )
+    client, _, tasks = build_client(tmp_path, proposal)
+    tasks.create(TaskDraft(title="בדיקה"))
+
+    rejected = client.post("/api/chat", json={"message": "פתח את המשימה"}).json()
+    assert not rejected["mutated"] and "מספר" in rejected["reply"]
+    response = client.post("/api/chat", json={"message": "פתח את משימה 1"}).json()
+    assert not response["mutated"] and "משימה 1: בדיקה" in response["reply"]
+
+
+@pytest.mark.parametrize(
+    ("action", "task_id", "reason"),
+    [
+        ("delete", 1, "unsupported_action"),
+        ("clarify", None, "unsupported_action"),
+        ("reject", None, "ambiguous_time"),
+    ],
+)
+def test_proposal_rejects_incompatible_reasons(
+    action: str, task_id: int | None, reason: str
+) -> None:
+    with pytest.raises(ValidationError):
+        Proposal.model_validate(
+            {
+                "action": action,
+                "title": None,
+                "task_id": task_id,
+                "confidence": 1.0,
+                "reason": reason,
+            }
+        )
 
 
 def test_last_discussed_task_can_be_prioritized_and_deleted(tmp_path: Path) -> None:
@@ -876,16 +986,24 @@ def test_task_deletion_api_requires_confirmation_and_fresh_version(tmp_path: Pat
 
 
 def test_provider_failure_is_recorded_and_does_not_mutate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     proposal = Proposal(action="list", title=None, task_id=None, confidence=1.0)
     client, provider, tasks = build_client(tmp_path, proposal)
-    monkeypatch.setattr(provider, "propose", Mock(side_effect=ProviderError("failed")))
+    monkeypatch.setattr(
+        provider,
+        "propose",
+        Mock(
+            side_effect=ProviderError("sensitive details", category=ProviderFailure.INVALID_OUTPUT)
+        ),
+    )
 
     response = client.post("/api/chat", json={"message": "תן לי את הרשימה"}).json()
 
     assert response["mutated"] is False
     assert tasks.list_tasks(None, None, 20, 0)[1] == 0
+    assert "invalid_output" in caplog.text
+    assert "sensitive details" not in caplog.text
     with sqlite3.connect(tmp_path / "usage.sqlite3") as connection:
         assert connection.execute("SELECT outcome FROM ai_attempts").fetchone() == ("failed",)
 
@@ -948,6 +1066,38 @@ def test_provider_does_not_expose_sdk_error_details(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ProviderError) as error:
         OpenAIProvider("test-only-key").propose("בדיקה")
     assert "sensitive provider details" not in str(error.value)
+    assert error.value.category is ProviderFailure.PROVIDER_ERROR
+
+
+def test_provider_classifies_invalid_output_without_exposing_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValidationError) as invalid:
+        Proposal.model_validate({"action": "sensitive invalid value"})
+    parse = Mock(side_effect=invalid.value)
+    monkeypatch.setattr(
+        "app.ai.provider.OpenAI",
+        Mock(return_value=SimpleNamespace(responses=SimpleNamespace(parse=parse))),
+    )
+    with pytest.raises(ProviderError) as error:
+        OpenAIProvider("test-only-key").propose("בדיקה")
+    assert error.value.category is ProviderFailure.INVALID_OUTPUT
+    assert "sensitive invalid value" not in str(error.value)
+
+
+def test_provider_classifies_timeout_without_exposing_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = httpx2.Request("POST", "https://example.invalid/sensitive")
+    parse = Mock(side_effect=APITimeoutError(request=request))
+    monkeypatch.setattr(
+        "app.ai.provider.OpenAI",
+        Mock(return_value=SimpleNamespace(responses=SimpleNamespace(parse=parse))),
+    )
+    with pytest.raises(ProviderError) as error:
+        OpenAIProvider("test-only-key").propose("בדיקה")
+    assert error.value.category is ProviderFailure.TIMEOUT
+    assert "sensitive" not in str(error.value)
 
 
 def test_real_sdk_parses_structured_response_with_mock_transport(

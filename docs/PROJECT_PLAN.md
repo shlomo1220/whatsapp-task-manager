@@ -32,8 +32,9 @@ The first release runs only on the user's computer. The chat has no login yet, s
 - When a reminder is accepted for a task with a due time, schedule it at that time unless the
   user specifies another time.
 - When a new task has no due time, ask for one; when it has a due time, ask whether to add a
-  reminder. Explicit deterministic creation follows the same prompts; a date embedded in its
-  title is rejected rather than silently saved as part of the title.
+  reminder. Explicit deterministic creation follows the same prompts. The user approved
+  extracting an explicit supported date and time from the creation request; ambiguous or
+  unsupported date expressions must not be silently saved as part of the title.
 - Until a retention period and scheduled purge are separately specified, deleted tasks remain
   recoverable with no scheduled permanent deletion.
 - Approved follow-up: a local-only, Hebrew project-information sidebar may answer using a curated,
