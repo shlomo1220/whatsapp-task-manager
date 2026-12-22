@@ -24,7 +24,7 @@ from app.config import Settings
 from app.main import create_app
 from app.persistence.in_memory import InMemoryTaskRepository
 from app.reminders.service import ReminderService
-from app.tasks.models import TaskDraft, TaskPatch, TaskStatus
+from app.tasks.models import TaskDraft, TaskPatch, TaskPriority, TaskStatus
 from app.tasks.service import TaskService
 
 NOW = datetime(2026, 6, 15, 8, tzinfo=UTC)
@@ -211,6 +211,42 @@ def test_last_discussed_task_can_change_priority_without_model(
     ).json()["mutated"]
     task = tasks.get(1)
     assert task is not None and task.priority == "high"
+    assert provider.calls == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["את המשימה האחרונה שים בעדיפות בינונית", "שים את המשימה האחרונה בעדיפות בינונית"],
+)
+def test_last_discussed_task_can_change_to_medium_priority_without_model(
+    tmp_path: Path, message: str
+) -> None:
+    proposal = Proposal(action="clarify", title=None, task_id=None, confidence=1.0)
+    client, provider, tasks = build_client(tmp_path, proposal)
+    client.post("/api/chat", json={"message": "צור משימה: בדיקה"})
+    client.post("/api/chat", json={"message": "ללא מועד"})
+    tasks.update(1, TaskPatch(priority=TaskPriority.HIGH))
+
+    preview = client.post("/api/chat", json={"message": message}).json()
+    assert not preview["mutated"] and "משימה 1" in preview["reply"]
+    assert "רגילה" in preview["reply"]
+    original = tasks.get(1)
+    assert original is not None and original.priority == "high"
+    assert client.post(
+        "/api/chat", json={"message": f"אשר {confirmation_code(preview['reply'])}"}
+    ).json()["mutated"]
+    task = tasks.get(1)
+    assert task is not None and task.priority == "normal"
+    assert provider.calls == 0
+
+
+def test_medium_priority_requires_a_recent_task(tmp_path: Path) -> None:
+    proposal = Proposal(action="clarify", title=None, task_id=None, confidence=1.0)
+    client, provider, _ = build_client(tmp_path, proposal)
+    response = client.post(
+        "/api/chat", json={"message": "את המשימה האחרונה שים בעדיפות בינונית"}
+    ).json()
+    assert not response["mutated"] and "מספר" in response["reply"]
     assert provider.calls == 0
 
 
