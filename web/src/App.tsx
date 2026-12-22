@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import AboutPanel from './AboutPanel'
+import { parseConfirmation } from './chatConfirmation'
 import { dueNotificationTasks, notificationKey } from './taskNotifications'
 import './App.css'
 
@@ -9,6 +10,7 @@ type ChatMessage = {
   role: 'assistant' | 'user'
   text: string
   createdAt: Date
+  confirmation?: string
 }
 
 type ChatResponse = {
@@ -123,12 +125,17 @@ function isTaskListResponse(value: unknown): value is TaskListResponse {
   )
 }
 
-function newMessage(role: ChatMessage['role'], text: string): ChatMessage {
+function newMessage(
+  role: ChatMessage['role'],
+  text: string,
+  confirmation?: string,
+): ChatMessage {
   return {
     id: crypto.randomUUID(),
     role,
     text,
     createdAt: new Date(),
+    confirmation,
   }
 }
 
@@ -346,13 +353,13 @@ function App() {
     }
   }
 
-  async function sendMessage(message: string) {
+  async function sendMessage(message: string, displayText?: string) {
     const text = message.trim()
     if (!text || isSending) {
       return
     }
 
-    setMessages((current) => [...current, newMessage('user', text)])
+    setMessages((current) => [...current, newMessage('user', displayText ?? text)])
     setDraft('')
     setIsSending(true)
 
@@ -372,7 +379,11 @@ function App() {
         throw new Error('Chat response did not match the expected shape')
       }
 
-      setMessages((current) => [...current, newMessage('assistant', payload.reply)])
+      const confirmation = payload.mutated ? null : parseConfirmation(payload.reply)
+      setMessages((current) => [
+        ...current,
+        newMessage('assistant', confirmation?.text ?? payload.reply, confirmation?.command),
+      ])
       if (payload.mutated) {
         setTaskRevision((revision) => revision + 1)
       }
@@ -553,7 +564,25 @@ function App() {
                   )}
                   <div className="message-content">
                     <div className="message-bubble">
-                      <p>{message.text}</p>
+                      <p>
+                        {message.confirmation
+                          ? (parseConfirmation(message.text)?.text ?? message.text)
+                          : message.text}
+                      </p>
+                      {message.confirmation && message.id === messages[messages.length - 1].id && (
+                        <button
+                          className="confirmation-button"
+                          type="button"
+                          disabled={isSending}
+                          onClick={() => {
+                            if (message.confirmation) {
+                              void sendMessage(message.confirmation, 'אישרתי')
+                            }
+                          }}
+                        >
+                          אישור
+                        </button>
+                      )}
                     </div>
                     <time className="message-time">
                       {new Intl.DateTimeFormat('he-IL', {
