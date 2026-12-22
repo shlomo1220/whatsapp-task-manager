@@ -72,6 +72,10 @@ jobs:
         working-directory: web
         run: npm run lint
 
+      - name: Test frontend
+        working-directory: web
+        run: npm test
+
       - name: Check frontend types
         working-directory: web
         run: npm run typecheck

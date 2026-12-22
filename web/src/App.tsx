@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import AboutPanel from './AboutPanel'
+import { dueNotificationTasks, notificationKey } from './taskNotifications'
 import './App.css'
 
 type ChatMessage = {
@@ -132,6 +133,10 @@ function newMessage(role: ChatMessage['role'], text: string): ChatMessage {
 }
 
 function App() {
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => ('Notification' in window ? Notification.permission : 'unsupported'))
+  const [notificationError, setNotificationError] = useState<string | null>(null)
   const [activeView, setActiveView] = useState<'chat' | 'tasks'>('chat')
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -155,6 +160,90 @@ function App() {
   const [taskError, setTaskError] = useState<string | null>(null)
   const conversationRef = useRef<HTMLDivElement>(null)
   const pageSize = 20
+
+  useEffect(() => {
+    if (!('Notification' in window)) {
+      return
+    }
+    function updatePermission() {
+      setNotificationPermission(Notification.permission)
+    }
+    window.addEventListener('focus', updatePermission)
+    return () => window.removeEventListener('focus', updatePermission)
+  }, [])
+
+  useEffect(() => {
+    if (notificationPermission !== 'granted') {
+      return
+    }
+
+    const startedAt = Date.now()
+    const notified = new Set<string>()
+    const controller = new AbortController()
+    let timer: number | undefined
+
+    async function checkDueTasks() {
+      try {
+        const allTasks: TaskRow[] = []
+        const limit = 100
+        let total: number
+        do {
+          const params = new URLSearchParams({ limit: String(limit), offset: String(allTasks.length) })
+          const response = await fetch(`/api/tasks?${params.toString()}`, {
+            signal: controller.signal,
+          })
+          if (!response.ok) {
+            throw new Error('Task notification request failed')
+          }
+          const payload: unknown = await response.json()
+          if (!isTaskListResponse(payload)) {
+            throw new Error('Task notification response was invalid')
+          }
+          if (payload.items.length === 0 && allTasks.length < payload.total) {
+            throw new Error('Task notification pagination was incomplete')
+          }
+          allTasks.push(...payload.items)
+          total = payload.total
+        } while (allTasks.length < total)
+
+        if (controller.signal.aborted) {
+          return
+        }
+        for (const task of dueNotificationTasks(allTasks, startedAt, Date.now(), notified)) {
+          new Notification('הגיע מועד המשימה', {
+            body: `משימה ${task.id}: ${task.title}`,
+            tag: `task-due-${notificationKey(task)}`,
+          })
+          notified.add(notificationKey(task))
+        }
+        setNotificationError(null)
+      } catch {
+        if (!controller.signal.aborted) {
+          setNotificationError('לא ניתן לבדוק התראות כרגע. ודא שהשרת פועל ושהדפדפן מאפשר התראות.')
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          timer = window.setTimeout(() => void checkDueTasks(), 10000)
+        }
+      }
+    }
+
+    void checkDueTasks()
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [notificationPermission])
+
+  async function enableNotifications() {
+    try {
+      const permission = await Notification.requestPermission()
+      setNotificationPermission(permission)
+      setNotificationError(null)
+    } catch {
+      setNotificationError('לא ניתן לבקש הרשאה להתראות בדפדפן הזה.')
+    }
+  }
 
   useEffect(() => {
     const conversation = conversationRef.current
@@ -367,6 +456,25 @@ function App() {
         </div>
 
         <AboutPanel />
+
+        <div className="notification-settings">
+          <strong>התראות למועדי משימות</strong>
+          {notificationPermission === 'default' && (
+            <button type="button" onClick={() => void enableNotifications()}>
+              הפעלת התראות
+            </button>
+          )}
+          {notificationPermission === 'granted' && (
+            <small>פעילות כשהאפליקציה פתוחה והשרת זמין.</small>
+          )}
+          {notificationPermission === 'denied' && (
+            <small>ההתראות חסומות. אפשר לשנות זאת בהגדרות הדפדפן.</small>
+          )}
+          {notificationPermission === 'unsupported' && (
+            <small>הדפדפן הזה אינו תומך בהתראות.</small>
+          )}
+          {notificationError && <small role="alert">{notificationError}</small>}
+        </div>
 
         <div className="sidebar-bottom">
           <div className="local-status">

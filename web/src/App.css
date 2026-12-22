@@ -219,6 +219,29 @@
   margin-top: auto;
 }
 
+.notification-settings {
+  display: grid;
+  gap: 7px;
+  margin: 0 4px 18px;
+  color: #e6eaf5;
+  font-size: 12px;
+}
+
+.notification-settings small {
+  color: #b7c0d8;
+  line-height: 1.5;
+}
+
+.notification-settings button {
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: #596be0;
+  cursor: pointer;
+  font: inherit;
+}
+
 .local-status {
   display: flex;
   align-items: center;

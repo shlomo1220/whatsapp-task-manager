@@ -25,7 +25,10 @@ The first release runs only on the user's computer. The chat has no login yet, s
 - WhatsApp, Meta tokens, webhooks, and outbound delivery are removed from the application.
 - Approved follow-up features: soft-delete and restore, task detail/date editing, search and
   filtering, and reminders shown only on request. Snoozing requires a duration supplied by the
-  user; do not send automatic notifications.
+  user.
+- The user approved browser notifications for every incomplete task when its due time arrives,
+  independently of reminder records. Notifications require browser permission and an open app;
+  due times missed while the app is closed are skipped. Do not send background notifications.
 - When a reminder is accepted for a task with a due time, schedule it at that time unless the
   user specifies another time.
 - When a new task has no due time, ask for one; when it has a due time, ask whether to add a

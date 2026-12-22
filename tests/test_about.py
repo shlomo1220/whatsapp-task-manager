@@ -101,6 +101,14 @@ def test_site_questions_find_the_overview(question: str) -> None:
     assert retrieve(question, load_knowledge())[0].id == "overview"
 
 
+def test_notification_guidance_distinguishes_task_due_times_from_reminders() -> None:
+    entries = retrieve("האם נשלחות התראות אוטומטיות?", load_knowledge())
+    reminder = next(entry for entry in entries if entry.id == "reminders")
+    assert "הרשאת דפדפן" in reminder.text
+    assert "גם בלי תזכורת" in reminder.text
+    assert "כשהאפליקציה פתוחה" in reminder.text
+
+
 def test_unknown_and_ambiguous_questions_do_not_call_provider(tmp_path: Path) -> None:
     client, provider, _ = build_client(tmp_path)
     for question in ("מה מזג האוויר היום?", "ספר על תזכורת ועדיפות"):
