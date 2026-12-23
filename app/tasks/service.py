@@ -2,7 +2,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 
 from app.persistence.protocols import TaskRepository
-from app.tasks.models import Task, TaskDraft, TaskPatch, TaskStatus
+from app.tasks.models import Task, TaskDraft, TaskPatch, TaskPriority, TaskStatus
 
 Clock = Callable[[], datetime]
 
@@ -49,8 +49,11 @@ class TaskService:
         offset: int,
         *,
         deleted: bool = False,
+        priority: TaskPriority | None = None,
     ) -> tuple[list[Task], int]:
-        return self._repository.list_tasks(search, status, limit, offset, deleted=deleted)
+        return self._repository.list_tasks(
+            search, status, limit, offset, deleted=deleted, priority=priority
+        )
 
     def get(self, task_id: int) -> Task | None:
         task = self._repository.get(task_id)

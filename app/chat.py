@@ -8,6 +8,7 @@ from app.commands.contracts import (
     CommandResult,
     CompleteTaskCommand,
     CreateTaskCommand,
+    ListByPriorityCommand,
     ListTodayCommand,
 )
 from app.commands.deterministic import DeterministicCommandHandler, parse_deterministic
@@ -149,7 +150,7 @@ def create_chat_router(
                 if result is not None and ai_handler is not None:
                     if isinstance(command, CompleteTaskCommand) and result.mutated:
                         ai_handler.note_discussed_task(command.task_id)
-                    elif isinstance(command, ListTodayCommand):
+                    elif isinstance(command, ListTodayCommand | ListByPriorityCommand):
                         ai_handler.note_discussed_task(None)
         except LookupError:
             result = CommandResult(

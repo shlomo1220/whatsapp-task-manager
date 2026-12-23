@@ -78,7 +78,8 @@ class OpenAIProvider:
                 instructions=(
                     "Interpret the user's task request. Return only the specified structured "
                     "output. Supported actions: create a task with a title and optional notes "
-                    "and priority; list tasks with optional search text and status; get a task "
+                    "and priority; list tasks with optional search text, status and priority; "
+                    "get a task "
                     "by its explicitly stated number; update a "
                     "task's title, notes, priority or status; complete, reopen, soft-delete, "
                     "or restore a task; create a reminder at its task's due time, list reminders, "

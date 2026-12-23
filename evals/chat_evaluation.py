@@ -128,9 +128,12 @@ class RecordingTaskService(TaskService):
         offset: int,
         *,
         deleted: bool = False,
+        priority: TaskPriority | None = None,
     ) -> tuple[list[Task], int]:
         self.list_calls.append({"search": search, "status": status, "due_on": None})
-        return super().list_tasks(search, status, limit, offset, deleted=deleted)
+        return super().list_tasks(
+            search, status, limit, offset, deleted=deleted, priority=priority
+        )
 
     def list_due_on(self, local_date: date, timezone: str) -> list[Task]:
         self.list_calls.append({"search": None, "status": None, "due_on": local_date.isoformat()})
@@ -143,7 +146,7 @@ def _action(case: Case, provider: RecordingProvider) -> str | None:
         return "create_task"
     if isinstance(command, CompleteTaskCommand):
         return "complete_task"
-    if isinstance(command, ListTodayCommand):
+    if isinstance(command, ListTodayCommand | ListByPriorityCommand):
         return "list_tasks"
     if provider.result is None:
         return None

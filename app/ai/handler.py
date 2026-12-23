@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 from app.ai.proposals import Proposal
 from app.ai.provider import Provider, ProviderError
 from app.ai.usage import DailyLimitReached, UsageTracker
-from app.commands.contracts import CommandResult
+from app.commands.contracts import STATUS_LABELS as _STATUS_LABELS
+from app.commands.contracts import CommandResult, task_list_line
 from app.commands.reminders import parse_reminder_command, parse_snooze_minutes
 from app.logging import get_logger
 from app.reminders.service import ReminderConflictError, ReminderService
@@ -30,7 +31,6 @@ _PRIORITY_VALUES: dict[str, Literal["low", "normal", "high"]] = {
     "בינונית": "normal",
     "גבוהה": "high",
 }
-_STATUS_LABELS = {"todo": "לביצוע", "in_progress": "בתהליך", "done": "הושלמה"}
 _CONTEXT_REFERENCE = re.compile(
     r"(?<!\w)(?:אותו|אותה|את זה|המשימה האחרונה|המשימה הזאת|המשימה הזו|אותה משימה)(?!\w)"
 )
@@ -910,11 +910,16 @@ class AIHandler:
                 )
             if proposal.action == "list":
                 status = TaskStatus(proposal.status) if proposal.status is not None else None
-                tasks, total = self._tasks.list_tasks(proposal.search, status, 20, 0)
+                priority = TaskPriority(proposal.priority) if proposal.priority else None
+                tasks, total = self._tasks.list_tasks(
+                    proposal.search, status, 20, 0, priority=priority
+                )
                 self._last_task_id = tasks[0].id if total == 1 and len(tasks) == 1 else None
                 if not tasks:
                     return CommandResult(text="אין משימות להצגה.", mutated=False)
-                lines = [f"{task.id}. {task.title} ({task.status.value})" for task in tasks]
+                lines = [task_list_line(task) for task in tasks]
+                if proposal.priority is not None:
+                    lines.insert(0, f"עדיפות: {_PRIORITY_LABELS[proposal.priority]}")
                 if proposal.search is not None:
                     lines.insert(0, f"חיפוש: {proposal.search}")
                 if proposal.status is not None:

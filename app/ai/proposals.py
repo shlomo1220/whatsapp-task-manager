@@ -161,7 +161,6 @@ class Proposal(BaseModel):
                     self.title,
                     self.task_id,
                     self.notes,
-                    self.priority,
                     self.due_date,
                     self.due_time,
                 )

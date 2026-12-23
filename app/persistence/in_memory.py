@@ -5,7 +5,7 @@ from threading import RLock
 from zoneinfo import ZoneInfo
 
 from app.reminders.models import Reminder
-from app.tasks.models import Task, TaskStatus
+from app.tasks.models import Task, TaskPriority, TaskStatus
 
 
 class InMemoryTaskRepository:
@@ -79,6 +79,7 @@ class InMemoryTaskRepository:
         offset: int,
         *,
         deleted: bool = False,
+        priority: TaskPriority | None = None,
     ) -> tuple[list[Task], int]:
         query = search.casefold() if search is not None else None
         with self._lock:
@@ -87,6 +88,7 @@ class InMemoryTaskRepository:
                 for task in self._tasks.values()
                 if (task.deleted_at is not None) == deleted
                 and (status is None or task.status is status)
+                and (priority is None or task.priority is priority)
                 and (
                     query is None
                     or query in task.title.casefold()

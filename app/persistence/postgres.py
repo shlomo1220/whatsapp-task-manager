@@ -143,6 +143,7 @@ class PostgresTaskRepository:
         offset: int,
         *,
         deleted: bool = False,
+        priority: TaskPriority | None = None,
     ) -> tuple[list[Task], int]:
         escaped_search = (
             search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -151,6 +152,7 @@ class PostgresTaskRepository:
         )
         parameters = {
             "status": status.value if status is not None else None,
+            "priority": priority.value if priority is not None else None,
             "search": f"%{escaped_search}%" if escaped_search is not None else None,
             "limit": limit,
             "offset": offset,
@@ -164,6 +166,7 @@ class PostgresTaskRepository:
                 WHERE ((%(deleted)s AND deleted_at IS NOT NULL)
                        OR (NOT %(deleted)s AND deleted_at IS NULL))
                   AND (%(status)s::text IS NULL OR status = %(status)s)
+                  AND (%(priority)s::text IS NULL OR priority = %(priority)s)
                   AND (
                     %(search)s::text IS NULL
                     OR title ILIKE %(search)s ESCAPE E'\\\\'
@@ -178,6 +181,7 @@ class PostgresTaskRepository:
                 WHERE ((%(deleted)s AND deleted_at IS NOT NULL)
                        OR (NOT %(deleted)s AND deleted_at IS NULL))
                   AND (%(status)s::text IS NULL OR status = %(status)s)
+                  AND (%(priority)s::text IS NULL OR priority = %(priority)s)
                   AND (
                     %(search)s::text IS NULL
                     OR title ILIKE %(search)s ESCAPE E'\\\\'

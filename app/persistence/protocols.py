@@ -3,7 +3,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 from app.reminders.models import Reminder
-from app.tasks.models import Task, TaskStatus
+from app.tasks.models import Task, TaskPriority, TaskStatus
 
 
 class TaskRepository(Protocol):
@@ -27,6 +27,7 @@ class TaskRepository(Protocol):
         offset: int,
         *,
         deleted: bool = False,
+        priority: TaskPriority | None = None,
     ) -> tuple[list[Task], int]: ...
 
 
