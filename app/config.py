@@ -1,9 +1,12 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_DEFAULT_USAGE_DB_PATH = Path(__file__).resolve().parent.parent / ".ai_usage.sqlite3"
 
 
 class Settings(BaseSettings):
@@ -18,9 +21,18 @@ class Settings(BaseSettings):
     env: Literal["development", "test", "production"] = "development"
     service_name: str = "personal-task-manager"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "testserver")
     ai_enabled: bool = Field(default=False, validation_alias="AI_ENABLED")
     ai_allow_live_requests: bool = Field(default=False, validation_alias="AI_ALLOW_LIVE_REQUESTS")
     openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    ai_model: str = Field(default="gpt-6-luna", min_length=1, validation_alias="AI_MODEL")
+    ai_daily_limit: int = Field(default=100, ge=1, validation_alias="AI_DAILY_LIMIT")
+    ai_timeout_seconds: float = Field(
+        default=15.0, gt=0.0, le=120.0, validation_alias="AI_TIMEOUT_SECONDS"
+    )
+    ai_usage_db_path: Path = Field(
+        default=_DEFAULT_USAGE_DB_PATH, validation_alias="AI_USAGE_DB_PATH"
+    )
     timezone: str = "Asia/Jerusalem"
     storage_backend: Literal["memory", "postgres"] = Field(
         default="memory", validation_alias="APP_STORAGE_BACKEND"

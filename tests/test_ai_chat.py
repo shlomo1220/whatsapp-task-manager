@@ -39,6 +39,9 @@ class FakeProvider:
         self.calls += 1
         return ProviderResult(self.proposal, input_tokens=12, output_tokens=7)
 
+    def close(self) -> None:
+        return None
+
 
 def build_client(
     tmp_path: Path,
@@ -755,7 +758,7 @@ def test_application_wires_mocked_ai_date_and_reminder_end_to_end(
         action="create", title="לשטוף את הבית", task_id=None, due_date="2026-06-16", confidence=1.0
     )
     provider = FakeProvider(proposal)
-    monkeypatch.setattr("app.main.OpenAIProvider", lambda *args: provider)
+    monkeypatch.setattr("app.main.OpenAIProvider", lambda *args, **kwargs: provider)
     monkeypatch.setattr(
         "app.main.UsageTracker",
         lambda path, limit, timezone: UsageTracker(tmp_path / "usage.sqlite3", limit, timezone),

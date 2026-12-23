@@ -1,129 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import AboutPanel from './AboutPanel'
+import {
+  formatDueAt,
+  isChatResponse,
+  isTaskListResponse,
+  priorityLabels,
+  statusLabels,
+} from './api'
+import type { ChatMessage, TaskRow, TaskStatus } from './api'
 import { parseConfirmation } from './chatConfirmation'
 import { dueNotificationTasks, notificationKey } from './taskNotifications'
 import './App.css'
-
-type ChatMessage = {
-  id: string
-  role: 'assistant' | 'user'
-  text: string
-  createdAt: Date
-  confirmation?: string
-}
-
-type ChatResponse = {
-  reply: string
-  mutated: boolean
-}
-
-type TaskStatus = 'todo' | 'in_progress' | 'done'
-
-type TaskRow = {
-  id: number
-  title: string
-  notes: string
-  status: TaskStatus
-  priority: 'low' | 'normal' | 'high'
-  due_at: string | null
-  created_at: string
-  updated_at: string
-  version?: number
-}
-
-type TaskListResponse = {
-  items: TaskRow[]
-  total: number
-  limit: number
-  offset: number
-}
 
 const suggestedMessages = [
   'צור משימה: לקנות חלב',
   'מה יש לי היום',
   'סיימתי את משימה 1',
 ]
-
-const statusLabels: Record<TaskStatus, string> = {
-  todo: 'לביצוע',
-  in_progress: 'בתהליך',
-  done: 'הושלמה',
-}
-
-const priorityLabels = {
-  low: 'נמוכה',
-  normal: 'רגילה',
-  high: 'גבוהה',
-} as const
-
-function formatDueAt(value: string | null): string {
-  if (value === null) {
-    return 'ללא תאריך יעד'
-  }
-
-  return new Intl.DateTimeFormat('he-IL', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: 'Asia/Jerusalem',
-  }).format(new Date(value))
-}
-
-function isChatResponse(value: unknown): value is ChatResponse {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-
-  return (
-    'reply' in value &&
-    typeof value.reply === 'string' &&
-    'mutated' in value &&
-    typeof value.mutated === 'boolean'
-  )
-}
-
-function isTaskRow(value: unknown): value is TaskRow {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-
-  return (
-    'id' in value &&
-    typeof value.id === 'number' &&
-    'title' in value &&
-    typeof value.title === 'string' &&
-    'notes' in value &&
-    typeof value.notes === 'string' &&
-    'status' in value &&
-    (value.status === 'todo' || value.status === 'in_progress' || value.status === 'done') &&
-    'priority' in value &&
-    (value.priority === 'low' || value.priority === 'normal' || value.priority === 'high') &&
-    'due_at' in value &&
-    (typeof value.due_at === 'string' || value.due_at === null) &&
-    'created_at' in value &&
-    typeof value.created_at === 'string' &&
-    'updated_at' in value &&
-    typeof value.updated_at === 'string' &&
-    (!('version' in value) || typeof value.version === 'number')
-  )
-}
-
-function isTaskListResponse(value: unknown): value is TaskListResponse {
-  if (typeof value !== 'object' || value === null || !('items' in value)) {
-    return false
-  }
-
-  return (
-    Array.isArray(value.items) &&
-    value.items.every(isTaskRow) &&
-    'total' in value &&
-    typeof value.total === 'number' &&
-    'limit' in value &&
-    typeof value.limit === 'number' &&
-    'offset' in value &&
-    typeof value.offset === 'number'
-  )
-}
 
 function newMessage(
   role: ChatMessage['role'],

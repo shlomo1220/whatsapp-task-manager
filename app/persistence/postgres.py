@@ -53,6 +53,10 @@ class PostgresTaskRepository:
                 raise RuntimeError("Transaction connection was not initialized")
             yield connection
 
+    def ping(self) -> None:
+        with self._connection() as connection:
+            connection.execute("SELECT 1")
+
     def allocate_id(self) -> int:
         with self._connection() as connection:
             row = connection.execute(

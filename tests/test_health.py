@@ -41,3 +41,25 @@ def test_live_ai_requires_key_only_when_both_gates_are_enabled() -> None:
     assert Settings(ai_enabled=True, ai_allow_live_requests=False, openai_api_key=None)
     with pytest.raises(ValidationError, match="OPENAI_API_KEY is required"):
         Settings(ai_enabled=True, ai_allow_live_requests=True, openai_api_key=None)
+
+
+def test_ready_reports_memory_backend(client: TestClient) -> None:
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "storage": "memory"}
+
+
+def test_security_headers_are_present(client: TestClient) -> None:
+    response = client.get("/health")
+
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_http_error_includes_correlation_id(client: TestClient) -> None:
+    response = client.get("/api/tasks/99999", headers={"X-Correlation-ID": "err-trace-1"})
+
+    assert response.status_code == 404
+    assert response.json()["correlation_id"] == "err-trace-1"
