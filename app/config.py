@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     env: Literal["development", "test", "production"] = "development"
     service_name: str = "personal-task-manager"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
-    allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "testserver")
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "testserver", "*.onrender.com")
     ai_enabled: bool = Field(default=False, validation_alias="AI_ENABLED")
     ai_allow_live_requests: bool = Field(default=False, validation_alias="AI_ALLOW_LIVE_REQUESTS")
     openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")

@@ -17,7 +17,12 @@ from app.ai.handler import AIHandler
 from app.ai.provider import OpenAIProvider, Provider, ProviderError, ProviderResult
 from app.ai.usage import UsageTracker
 from app.chat import create_chat_router
-from app.commands.contracts import CompleteTaskCommand, CreateTaskCommand, ListTodayCommand
+from app.commands.contracts import (
+    CompleteTaskCommand,
+    CreateTaskCommand,
+    ListByPriorityCommand,
+    ListTodayCommand,
+)
 from app.commands.deterministic import DeterministicCommandHandler, parse_deterministic
 from app.config import Settings
 from app.persistence.in_memory import InMemoryTaskRepository
@@ -131,9 +136,7 @@ class RecordingTaskService(TaskService):
         priority: TaskPriority | None = None,
     ) -> tuple[list[Task], int]:
         self.list_calls.append({"search": search, "status": status, "due_on": None})
-        return super().list_tasks(
-            search, status, limit, offset, deleted=deleted, priority=priority
-        )
+        return super().list_tasks(search, status, limit, offset, deleted=deleted, priority=priority)
 
     def list_due_on(self, local_date: date, timezone: str) -> list[Task]:
         self.list_calls.append({"search": None, "status": None, "due_on": local_date.isoformat()})

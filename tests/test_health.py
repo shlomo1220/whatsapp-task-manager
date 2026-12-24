@@ -63,3 +63,11 @@ def test_http_error_includes_correlation_id(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["correlation_id"] == "err-trace-1"
+
+
+def test_render_host_is_allowed_and_unknown_host_is_rejected(client: TestClient) -> None:
+    render_response = client.get("/health", headers={"host": "whatsapp-task-manager.onrender.com"})
+    unknown_response = client.get("/health", headers={"host": "evil.example.com"})
+
+    assert render_response.status_code == 200
+    assert unknown_response.status_code == 400
